@@ -14,8 +14,9 @@ pontos de parada definidos no fim. Argumentos opcionais: `$ARGUMENTS`
 
 A implementação de **cada** change segue o procedimento de
 [`implement-change.md`](implement-change.md) — Passo 1 (loop de tasks) e Passo 2
-(fechamento) — e a mesma política de modelos (Opus orquestra; `implementer` Sonnet;
-`reviewer` Opus; `explorer` e `test-runner` Haiku). Leia esse arquivo uma vez no início.
+(fechamento) — e a mesma política de modelos (tiers em `.agents/roles.yaml`; `coder`
+`standard`; `reviewer` `deep`; `explorer`, `test-runner` e `committer` `fast`). Leia
+esse arquivo uma vez no início.
 As diferenças estão abaixo e prevalecem sobre ele.
 
 ## Estado persistente (sobrevive a compactação e a interrupção)
@@ -36,10 +37,10 @@ Mantenha `openspec/queue-run.md` (criar se não existir; versionado):
 - <data> <slug>: <o que parou e o que foi tentado>
 ```
 
-Atualize-o e faça commit dele **a cada task fechada e a cada mudança de fase**. Se o
-contexto for compactado ou a execução retomada, a primeira coisa a fazer é ler esse
-arquivo, `openspec list` e `git log --oneline -15`, e continuar de onde parou — nunca
-refazer o que já está commitado.
+Atualize-o e delegue o commit ao `committer` **a cada task fechada e a cada mudança de
+fase**. Se o contexto for compactado ou a execução retomada, a primeira coisa a fazer é
+ler esse arquivo, `openspec list` e `git log --oneline -15`, e continuar de onde parou —
+nunca refazer o que já está commitado.
 
 ## Passo 0 — Preflight global (a única rodada de perguntas)
 
@@ -86,7 +87,7 @@ Você (Opus) escreve a proposta — é trabalho de julgamento, não delegue a So
   default desligado se mudar comportamento em produção) e registre em "Decisões".
 - Inclua cenários de simulação (`tests/sim/scenarios/<área>/`) no `Verify:` das tasks de
   comportamento, depois que o `evi-sim-harness` estiver arquivado.
-- `openspec validate <slug> --strict`; commit `docs(openspec): propose <slug>`.
+- `openspec validate <slug> --strict`; `committer` cria `docs(openspec): propose <slug>`.
 
 ### 1c. Implementar e fechar
 Passo 1 e Passo 2 de `implement-change.md`, com estas diferenças:
@@ -102,7 +103,7 @@ Passo 1 e Passo 2 de `implement-change.md`, com estas diferenças:
 ### 1d. Entre um change e o próximo
 - `test-runner`: suíte unitária completa, smoke, ruff, `openspec validate --specs`,
   `./scripts/evi-test container` (sistema montado). Vermelho → conserte antes de seguir.
-- Atualize `openspec/queue-run.md` e faça commit.
+- Atualize `openspec/queue-run.md` e delegue o commit ao `committer`.
 
 ## Erros: contornar antes de parar
 
@@ -110,7 +111,7 @@ Antes de declarar um bloqueio, tente o contorno razoável e registre o que tento
 
 | Situação | Contorno |
 |---|---|
-| Teste/implementação falha | 2 rodadas de `implementer` + seu diagnóstico; depois considere simplificar a abordagem dentro do design |
+| Teste/implementação falha | 2 rodadas de `coder` + seu diagnóstico; depois considere simplificar a abordagem dentro do design |
 | Cota do Gemini esgotada (429) / rede instável | siga com tasks que não usam LLM; adie as verificações `--llm fill` com prompt alterado para o fim do change; use `--llm replay` onde houver cassette; espere e tente de novo uma vez |
 | Container não sobe / porta ocupada | `docker compose logs` via `test-runner`; recrie só o serviço do change; nunca derrube volumes |
 | Dependência Python nova | adicione pinada em `agent/requirements.txt`, reconstrua a imagem, rode o container smoke |
@@ -119,8 +120,8 @@ Antes de declarar um bloqueio, tente o contorno razoável e registre o que tento
 
 ## Pontos de parada (os únicos)
 
-Pare, atualize `openspec/queue-run.md` (seção "Bloqueios"), faça commit e explique em
-poucas linhas o que precisa de você, quando:
+Pare, atualize `openspec/queue-run.md` (seção "Bloqueios"), delegue o commit ao
+`committer` e explique em poucas linhas o que precisa de você, quando:
 
 1. uma task segue falhando após os contornos acima e o problema não está no seu alcance;
 2. falta algo que só o usuário fornece, sem contorno, e que bloqueia implementar ou

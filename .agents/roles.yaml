@@ -1,0 +1,86 @@
+# EVI agent roles — single source of truth.
+#
+# Edit this file and .agents/roles/<role>.md, then run:
+#
+#     ./scripts/evi-agents
+#
+# to regenerate .github/agents/*.agent.md (VS Code Copilot) and
+# .claude/agents/*.md (Claude Code). `./scripts/evi-agents --check` fails when the
+# generated files are stale; CI runs it.
+#
+# To try a different model, change one line under `tiers` and regenerate — no agent
+# file is ever edited by hand.
+
+version: 1
+
+# A tier is a job class, not a model. Roles reference tiers; each host resolves them.
+tiers:
+  deep:
+    purpose: "Judgment — planning, design, review, orchestration."
+    claude: opus
+    copilot: openrouter/OpenRouter/anthropic/claude-opus-5
+  standard:
+    purpose: "Implementation — code and tests for one task."
+    claude: sonnet
+    copilot: openrouter/OpenRouter/anthropic/claude-sonnet-5
+  fast:
+    purpose: "Mechanical — locate code, run commands, commit."
+    claude: haiku
+    copilot: openrouter/OpenRouter/deepseek/deepseek-v4.1-flash
+
+# Host-neutral capability -> concrete tool names. Comma-separated; the generator
+# splits and trims.
+capabilities:
+  read:
+    claude: Read
+    copilot: read
+  search:
+    claude: "Grep, Glob"
+    copilot: search
+  edit:
+    claude: "Edit, Write"
+    copilot: edit
+  execute:
+    claude: Bash
+    copilot: execute
+  agent:
+    claude: Task
+    copilot: agent
+  todo:
+    claude: TodoWrite
+    copilot: todo
+  web:
+    claude: "WebFetch, WebSearch"
+    copilot: web
+  codebase-memory:
+    claude: "mcp__codebase-memory__index_status, mcp__codebase-memory__search_graph, mcp__codebase-memory__search_code, mcp__codebase-memory__query_graph, mcp__codebase-memory__trace_path, mcp__codebase-memory__get_code_snippet, mcp__codebase-memory__get_architecture"
+    copilot: "codebase-memory/*"
+  context-mode:
+    claude: "mcp__context-mode__ctx_execute, mcp__context-mode__ctx_batch_execute"
+    copilot: "context-mode/*"
+
+roles:
+  planner:
+    tier: deep
+    capabilities: [read, search, edit, execute, todo, codebase-memory]
+    description: "Proposes one OpenSpec change end to end — proposal.md, design.md, tasks.md and the spec delta — for the EVI repo. Use when: planning a feature, writing a proposal, breaking a feature into tasks, designing before coding, 'propose a change', 'plan this feature', 'write the tasks'. Does NOT write product code, run tests, or commit."
+  coder:
+    tier: standard
+    capabilities: [read, search, edit, execute, codebase-memory, context-mode]
+    description: "Implements ONE OpenSpec task (given its text, Files list, Verify command and the relevant design excerpt) and makes its Verify pass. Use when: writing code or tests for a single task, 'implement this task', 'make the verify pass'. Does not mark tasks, commit, or change the plan."
+  reviewer:
+    tier: deep
+    capabilities: [read, search, execute, codebase-memory]
+    description: "Correctness and security review of a task's diff against its OpenSpec scenario and design. Use when: reviewing a diff, checking a task after the coder reports DONE, tasks touching runtime behaviour, security, isolation, data or concurrency. Read-only."
+  committer:
+    tier: fast
+    capabilities: [read, search, execute]
+    description: "Stages an explicit list of paths and creates one local commit in the EVI repo style. Use when: committing a verified task or change, 'commit this', 'stage these files'. Never pushes. The orchestrator decides what goes into the commit."
+  explorer:
+    tier: fast
+    capabilities: [read, search, execute, codebase-memory]
+    description: "Read-only locator on a cheap model. Use when: 'where is X defined', 'who calls Y', 'what is the shape of Z', 'which test covers W'. Returns path + line + one sentence per finding. NOT for correctness review, security, or design decisions."
+  test-runner:
+    tier: fast
+    capabilities: [read, execute, context-mode]
+    description: "Runs a given verification command (pytest, evi-test, evi-sim, ruff, openspec validate) and reports pass/fail with only the relevant failure lines. Use when: running a Verify step or a full-suite gate. Does not fix anything."

@@ -11,6 +11,23 @@
 | `.cursor/rules/cursor-performance.mdc` | Token/I/O limits |
 | `.cursor/rules/git-commits.mdc` | Commits incrementais durante implementação |
 
+## Agent roles (generated)
+
+Roles are defined once in [`.agents/roles.yaml`](../.agents/roles.yaml) and generated
+into `.github/agents/` (VS Code Copilot) and `.claude/agents/` (Claude Code) by
+`./scripts/evi-agents`. See [`docs/agents.md`](../docs/agents.md).
+
+| Role | Tier | Use for |
+|------|------|---------|
+| `planner` | deep | proposing a change (proposal/design/tasks) |
+| `coder` | standard | code + tests for one task |
+| `reviewer` | deep | correctness/security review of a diff |
+| `committer` | fast | staging exact paths + one local commit |
+| `explorer` | fast | locating code (read-only) |
+| `test-runner` | fast | running `Verify:`/gates |
+
+Never edit the generated agent files by hand — edit `.agents/` and regenerate.
+
 ## Active change
 
 ```bash

@@ -38,6 +38,12 @@ jobs:
       - name: Ruff lint
         run: ruff check agent/ --select E,W,F --ignore E501
 
+      - name: Agent files up to date
+        # .github/agents/ and .claude/agents/ are generated from .agents/ by
+        # ./scripts/evi-agents. Editing them by hand (or forgetting to regenerate
+        # after a roles.yaml change) fails here.
+        run: ./scripts/evi-agents --check
+
       - name: Unit tests
         env:
           DATABASE_URL: postgresql://evi:ci@127.0.0.1:5432/evidb

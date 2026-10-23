@@ -15,20 +15,27 @@ Change alvo: `$ARGUMENTS` (se vazio, o único change listado por `openspec list`
 
 ## Política de modelos (obrigatória)
 
-| Papel | Quem | Modelo | Use para |
+Os papéis e seus modelos vêm de [`.agents/roles.yaml`](../../.agents/roles.yaml) —
+**não** os fixe aqui. Trocar de modelo é editar o tier lá e rodar `./scripts/evi-agents`
+(ver [`docs/agents.md`](../../docs/agents.md)).
+
+| Papel | Quem | Tier | Use para |
 |---|---|---|---|
-| Orquestrador | você (esta sessão) | Opus | ler o plano, decidir ordem e abordagem, montar o briefing de cada task, avaliar divergências de design, diagnosticar falha que o implementer não resolveu, decidir o que entra no commit, sincronizar specs, arquivar |
-| `implementer` | subagente | Sonnet | escrever código e testes de **uma** task e fazer o `Verify:` dela passar |
-| `reviewer` | subagente | Opus | revisão de correção/segurança do diff de tasks com risco (ver abaixo) |
-| `explorer` | subagente | Haiku | localizar símbolo, chamador, formato, teste existente — resposta em `path:linha — frase` |
-| `test-runner` | subagente | Haiku | rodar `Verify:` e gates e devolver só PASS/FAIL + falhas |
+| Orquestrador | você (esta sessão) | `deep` | ler o plano, decidir ordem e abordagem, montar o briefing de cada task, avaliar divergências de design, diagnosticar falha que o `coder` não resolveu, decidir o que entra no commit, sincronizar specs, arquivar |
+| `coder` | subagente | `standard` | escrever código e testes de **uma** task e fazer o `Verify:` dela passar |
+| `reviewer` | subagente | `deep` | revisão de correção/segurança do diff de tasks com risco (ver abaixo) |
+| `explorer` | subagente | `fast` | localizar símbolo, chamador, formato, teste existente — resposta em `path:linha — frase` |
+| `test-runner` | subagente | `fast` | rodar `Verify:` e gates e devolver só PASS/FAIL + falhas |
+| `committer` | subagente | `fast` | `git add` dos paths que **você** decidiu + um commit local no estilo do repo |
 
 Regras de economia:
 - **Não leia código extenso no orquestrador.** Para localizar, chame `explorer`. Use
   `Read` direto só para trechos curtos que você precisa julgar.
 - **Não escreva código de task no orquestrador**, exceto correções de 1–5 linhas depois
-  de um diagnóstico seu (mais barato que outra rodada do implementer).
+  de um diagnóstico seu (mais barato que outra rodada do `coder`).
 - **Não rode suíte longa no orquestrador**: delegue ao `test-runner`.
+- **Não digite o commit no orquestrador**: decida os paths e a mensagem, e delegue ao
+  `committer`. Você continua sendo quem decide *o que* entra — o `committer` só executa.
 - Um subagente por task de implementação; tasks **independentes** (arquivos
   disjuntos, sem dependência no `tasks.md`) podem ir em paralelo — no máximo 2 ao mesmo
   tempo, e nunca duas que toquem o mesmo arquivo.
@@ -58,13 +65,13 @@ Regras de economia:
 
 Para cada task `[ ]` na ordem do `tasks.md` (respeitando dependências):
 
-1. **Briefing** → `implementer` com: task, `Files:`, `Verify:`, SCN, trecho do design,
+1. **Briefing** → `coder` com: task, `Files:`, `Verify:`, SCN, trecho do design,
    e qualquer decisão sua sobre ambiguidades.
-2. **Resultado do implementer**:
+2. **Resultado do `coder`**:
    - `DONE` → siga.
    - `FAILED` → diagnostique você (leia a falha, use `explorer` se preciso). Corrija se
-     for pequeno; senão, um segundo `implementer` com o diagnóstico. Máximo 2 rodadas de
-     implementer por task.
+     for pequeno; senão, um segundo `coder` com o diagnóstico. Máximo 2 rodadas de
+     `coder` por task.
    - `BLOCKED` ou `DIVERGENCE FROM DESIGN` → decida você. Se a divergência for melhor
      e couber no objetivo do change, aceite e **atualize `design.md`/spec delta agora**.
      Se mudar o escopo ou o comportamento prometido ao usuário, é ponto de parada.
@@ -72,13 +79,13 @@ Para cada task `[ ]` na ordem do `tasks.md` (respeitando dependências):
    auth, envio de mensagens, concorrência/loops em background, migrações de banco, ou
    o caminho de produção do agente (`agent/main.py`, `agent/llm.py`, tools). Tasks só de
    teste, fixture, doc ou cenário YAML não precisam. `CHANGES REQUIRED` com `blocker` →
-   volta ao implementer com os issues; `suspect` → você decide.
+   volta ao `coder` com os issues; `suspect` → você decide.
 4. **Verificação independente** → `test-runner` roda o `Verify:` da task. Nunca marque
-   `[x]` com base apenas no relato do implementer.
+   `[x]` com base apenas no relato do `coder`.
 5. **Fechar a task**: marque `[x]` no `tasks.md` (com nota curta se houve divergência) e
-   faça um **commit local** só com os arquivos da task (`git add <paths>`, nunca `-A`),
-   mensagem no estilo do `git log` (`feat(escopo):`, `test:`, `fix(escopo):`), terminando
-   com a linha `Co-Authored-By` indicada nas instruções da sessão. Nunca `push`, nunca
+   delegue o **commit local** ao `committer`, passando os paths exatos da task (nunca
+   `-A`), a intenção em 1–2 linhas e o trailer `Co-Authored-By` indicado nas instruções
+   da sessão. Você decide o que entra; o `committer` só executa. Nunca `push`, nunca
    `--no-verify`.
 6. A cada 3 tasks fechadas, `test-runner` roda a suíte unitária inteira + ruff. Regressão
    → conserte antes de seguir.
@@ -103,7 +110,7 @@ si só o essencial (task, commit, decisões) — o detalhe já está no `tasks.m
 ## Pontos de parada (os únicos)
 
 Pare, explique em poucas linhas e pergunte, quando:
-- uma task continua falhando depois de 2 rodadas de implementer **e** do seu diagnóstico;
+- uma task continua falhando depois de 2 rodadas de `coder` **e** do seu diagnóstico;
 - a implementação exige mudar escopo ou o comportamento prometido na proposta;
 - falta algo que só o usuário fornece e não foi levantado no preflight;
 - uma ação seria destrutiva ou externa: apagar dados, `reset --hard`, tocar contas reais

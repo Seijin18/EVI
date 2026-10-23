@@ -36,15 +36,21 @@ roda todas as tasks do change ativo até o archive.
 `/run-queue` ([`.claude/commands/run-queue.md`](.claude/commands/run-queue.md))
 executa a fila inteira do BACKLOG (propõe o que só está no roadmap, implementa,
 arquiva, ativa o próximo), com estado em `openspec/queue-run.md` para retomar.
-Nos dois, a sessão (Opus) orquestra e delega para agentes de projeto em
-[`.claude/agents/`](.claude/agents/):
+Nos dois, a sessão (tier `deep`) orquestra e delega para os papéis definidos em
+[`.agents/roles.yaml`](.agents/roles.yaml) e gerados para cada host por
+`./scripts/evi-agents` (ver [`docs/agents.md`](docs/agents.md)):
 
-| Agente | Modelo | Papel |
-|---|---|---|
-| `implementer` | Sonnet | código + testes de uma task |
-| `reviewer` | Opus | revisão de correção/segurança de tasks com risco |
-| `explorer` | Haiku | localizar código (read-only) |
-| `test-runner` | Haiku | rodar Verify/gates e resumir |
+| Papel | Tier | Onde | Faz |
+|---|---|---|---|
+| `planner` | `deep` | `.github/agents/`, `.claude/agents/` | propor o change (proposal/design/tasks) |
+| `coder` | `standard` | `.github/agents/`, `.claude/agents/` | código + testes de uma task |
+| `reviewer` | `deep` | `.github/agents/`, `.claude/agents/` | revisão de correção/segurança de tasks com risco |
+| `committer` | `fast` | `.github/agents/`, `.claude/agents/` | `git add` dos paths decididos + commit local |
+| `explorer` | `fast` | `.github/agents/`, `.claude/agents/` | localizar código (read-only) |
+| `test-runner` | `fast` | `.github/agents/`, `.claude/agents/` | rodar Verify/gates e resumir |
+
+Nunca edite `.github/agents/` nem `.claude/agents/` à mão: edite `.agents/` e rode
+`./scripts/evi-agents` (o CI falha com `--check` se ficarem defasados).
 
 ## MCP: codebase-memory
 
