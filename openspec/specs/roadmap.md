@@ -326,6 +326,29 @@ As-built: dívida de resposta ignora acenos ("Boa" logo após fala do usuário, 
 Change: [`evi-test-llm-budget`](../changes/archive/2026-10-21-evi-test-llm-budget/proposal.md).
 As-built: `--llm fill` serve do cassete as requisições já gravadas e chama o LLM real só nas novas (append-only, snapshot por run para o `--repeat`); relatório `real N · served M`; cache do `llm-eval` em `data/eval/cache.jsonl`. Gate `critical --repeat 3` sem mudança de prompt: 0 chamadas reais (antes ~100 chamadas / ~580 mil tokens em `live`).
 
+## Futuro — do artigo KDMiLe 2025
+
+Fonte: Araújo & Vega-Oliveros, "Beyond Retrieval: Bidirectional Neuro-Symbolic Validation for Reliable
+Graph-RAG" (KDMiLe 2025). Revisão de 27/10/2026. O que a base já tem de equivalente: regra determinística
+primeiro e LLM só no ambíguo (dívidas, tarefas), falha segura, fatos estruturados no prompt, atalhos
+por regex (`telegram_list`, `direct_task`, revisão de compromissos), avaliações com limiar. O que
+entra agora está em `queued/evi-answer-validation` (#69). Abaixo, o que ficou **de fora de propósito** e
+quando reabrir.
+
+| Ideia | O que o artigo faz | Como adaptar ao EVI | Reabrir quando |
+|---|---|---|---|
+| **Atalho sem LLM para consultas compostas** (`evi-direct-answers`, #70) | Classificador de intenção híbrido (regex + embeddings com confiança) manda perguntas composicionais para um ramo simbólico que responde direto do grafo; 3,1× mais rápido (1,56 s vs 4,76 s) e sem alucinação | Roteador para ~5 intenções ("o que tenho hoje", "minhas tarefas", "pendências de resposta", "meus lembretes", "o que combinei com X") que reaproveita os coletores do briefing e renderiza o `text_user`; sem escrita; confiança abaixo do limiar cai no ReAct; resposta marcada como "direta" no `turn_log` | Depois de 14 dias do #69: (1) p95 do chat de agenda/tarefas > 15 s **ou** taxa de `unsourced_*` nesses pedidos > 5 %; (2) conjunto de roteamento rotulado a partir de `turn_log` real com ≥ 98 % de acerto (IC inferior ≥ 0,9) |
+| **Rótulo de confiança ("provável")** | Relações inferidas com confiança < 1,0 aparecem como "provável" ao usuário; caminho de gargalo máximo | Itens que o juiz/LLM inferiu (tarefa sem data mantida, promessa avaliada, fato de contato) ganham "(provável)" no briefing; confirmado por ação do usuário sobe para "confirmado" | Se o usuário relatar que não distingue item inferido de certo, ou se a ação em itens inferidos ficar < 30 % |
+| **Busca híbrida (BM25 + densa + RRF k=60, MMR)** | Recuperação fundida por RRF; robusta em consultas lexicais e semânticas | `query_university_notes` hoje só faz `similarity_search` (top 3); somar BM25 e fundir por RRF sobre os candidatos do Qdrant | Quando o RAG universitário voltar a ser prioridade, ou se buscas por código/nome exato falharem |
+| **Ablação por camada (B1→B4)** | Mede o ganho de cada camada (LLM puro, RAG, grafo, validação) | Para dívidas: regra pura → + aceno → + juiz, sobre histórico real rotulado; mostra se o juiz LLM paga o custo | Junto da primeira rotulagem real do `label-sheet` (#69, tarefa 2.2) |
+
+**Não adotar:** grafo de conhecimento + PyReason/Datalog + regras FOL (o domínio do EVI não é um DAG de
+dependências, o Neo4j é opcional e sem uso, e o custo de RAM/dependências não se paga); roteador
+multi-agente (o EVI é um ReAct único com tools por desenho); expectativa de ganhos como os 77 pontos
+do artigo (baseline fraco com modelos locais de 3–12 B sem conhecimento do domínio; com o Gemini o
+ganho é menor). Ressalvas do próprio artigo que valem aqui: n pequeno (zero erro em 57 ≈ até 5 % de erro
+real) e concordância moderada entre anotadores (κ ≈ 0,54).
+
 ## Deferido (sem data)
 
 | Item | Notas |
