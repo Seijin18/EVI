@@ -74,6 +74,7 @@ def _reply_direct(
     extra: Dict[str, Any] | None = None,
     reply_prefix: str = "",
     link_turn: bool = False,
+    persist: bool = True,
 ) -> Dict[str, Any]:
     from services.send_result import EMPTY_TEXT, send_outcome
 
@@ -89,7 +90,9 @@ def _reply_direct(
     mid = getattr(result, "message_id", None)
     if link_turn and sent and mid:
         _link_turn_message(session_id, text, mid)
-    _persist_turn(session_id, text, model_content if (model_content and ai_content) else ai_content)
+    # ``main.chat`` já grava o par user/assistant (``persisted``): gravar de novo duplicava o histórico.
+    if persist:
+        _persist_turn(session_id, text, model_content if (model_content and ai_content) else ai_content)
     log_telegram_turn(
         session_id,
         text,
@@ -197,6 +200,7 @@ def _voice_turn(
             tools=tools if isinstance(tools, list) else [],
             extra={"llm": True, "voice": True},
             reply_prefix=prefix,
+            persist=not reply.get("persisted"),
         )
     except Exception as exc:
         logging.getLogger(__name__).exception("voice turn failed")
@@ -737,4 +741,5 @@ def process_telegram_update(
         tools=audit_payload if isinstance(audit_payload, list) else [],
         extra={"llm": True},
         link_turn=True,
+        persist=not result.get("persisted"),
     )

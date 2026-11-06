@@ -868,6 +868,40 @@ def upsert_whatsapp_contact(
     return True
 
 
+def bulk_touch_whatsapp_labels(items: List[tuple[str, str]]) -> int:
+    """Create missing contacts and fill an empty ``whatsapp_label`` in ONE round trip.
+
+    Same rule as ``touch_contact`` (never overwrites an existing label, nor sets one equal
+    to the user-chosen ``display_name``), but for the whole address book in a single
+    connection: per-contact connections made every contact lookup take ~40 s.
+    """
+    rows = [(jid, (label or "").strip() or None) for jid, label in items if jid]
+    if not rows:
+        return 0
+    from psycopg2.extras import execute_values
+
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            execute_values(
+                cur,
+                """
+                INSERT INTO whatsapp_contacts AS c (jid, whatsapp_label, aliases)
+                VALUES %s
+                ON CONFLICT (jid) DO UPDATE SET
+                    whatsapp_label = EXCLUDED.whatsapp_label,
+                    updated_at = NOW()
+                WHERE EXCLUDED.whatsapp_label IS NOT NULL
+                  AND COALESCE(c.whatsapp_label, '') = ''
+                  AND LOWER(COALESCE(c.display_name, '')) <> LOWER(EXCLUDED.whatsapp_label)
+                """,
+                rows,
+                template="(%s, %s, '[]'::jsonb)",
+            )
+            n = cur.rowcount
+        conn.commit()
+    return n
+
+
 def get_whatsapp_contact(jid: str) -> Dict[str, Any] | None:
     with _conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:

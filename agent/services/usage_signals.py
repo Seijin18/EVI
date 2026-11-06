@@ -9,7 +9,7 @@ Rules:
 - correction: next turn (same session, <= NEXT_TURN_WINDOW_S) matches CORRECTION_PATTERNS.
 - rephrase: next turn in the window with token Jaccard >= REPHRASE_THRESHOLD.
 - cant_do: reply contains one of CANT_DO_PATTERNS.
-Commands (user_text starting with "/") are neither A nor B for correction/rephrase.
+Commands (user_text starting with "/") and button taps ("[botão …]") are neither A nor B for correction/rephrase.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
 
 # Bump when a pattern/threshold changes, so reports can be compared across versions.
-PATTERNS_VERSION = 1
+PATTERNS_VERSION = 2
 
 NEXT_TURN_WINDOW_S = 180
 REPHRASE_THRESHOLD = 0.6
@@ -76,7 +76,9 @@ def similarity(a: str | None, b: str | None) -> float:
 
 
 def is_command(turn: Dict[str, Any] | None) -> bool:
-    return bool(turn) and (turn.get("user_text") or "").lstrip().startswith("/")
+    # "[botão ok]" etc.: toques em botão do briefing não são reformulação nem correção.
+    text = (turn.get("user_text") or "").lstrip() if turn else ""
+    return text.startswith("/") or text.startswith("[botão")
 
 
 def matches_correction(text: str | None) -> bool:

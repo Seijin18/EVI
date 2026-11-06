@@ -39,7 +39,7 @@ def test_processes_text_and_sends():
     def fake_chat(msg, session_id):
         assert msg == "olá"
         assert session_id == "telegram-933619568"
-        return {"response": "Oi!", "tools": []}
+        return {"response": "Oi!", "tools": [], "persisted": True}
 
     with _DIRECT_OFF:
         with (
@@ -52,7 +52,8 @@ def test_processes_text_and_sends():
     assert out["response"] == "Oi!"
     assert out.get("llm") is True
     send.assert_called_once()
-    persist.assert_called_once_with("telegram-933619568", "olá", "Oi!")
+    # O par já foi gravado por main.chat: o handler não grava de novo (histórico duplicado).
+    persist.assert_not_called()
     audit.assert_called_once()
 
 
@@ -946,3 +947,18 @@ def test_scn_prec_09_reply_still_sent_when_storing_the_id_fails(buttons, monkeyp
     update = {"message": {"text": "agenda?", "chat": {"id": OWNER, "type": "private"}}}
     out = process_telegram_update(update, lambda m, s: {"response": "ok", "tools": []})
     assert out["telegram_sent"] is True and out["response"] == "ok"
+
+
+@pytest.mark.parametrize("persisted,calls", [(True, 0), (False, 1)])
+def test_llm_turn_is_persisted_by_handler_only_when_main_did_not(persisted, calls):
+    update = {"message": {"text": "olá", "chat": {"id": 933619568, "type": "private"}}}
+    with _DIRECT_OFF:
+        with (
+            patch("services.telegram_handler.send_telegram_message", return_value=True),
+            patch("services.telegram_handler._persist_turn") as persist,
+            patch("services.telegram_handler.log_telegram_turn"),
+        ):
+            process_telegram_update(
+                update, lambda m, s: {"response": "Oi!", "tools": [], "persisted": persisted}
+            )
+    assert persist.call_count == calls

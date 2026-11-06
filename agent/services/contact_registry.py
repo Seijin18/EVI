@@ -170,7 +170,7 @@ def db_contacts_map() -> dict[str, dict[str, Any]]:
     from db import init_db, list_whatsapp_contacts_db
 
     init_db()
-    return {row["jid"]: row for row in list_whatsapp_contacts_db()}
+    return {row["jid"]: row for row in list_whatsapp_contacts_db(limit=20000)}
 
 
 def merge_db_fields(contact: dict[str, Any], row: dict[str, Any] | None) -> dict[str, Any]:
@@ -188,11 +188,11 @@ def merge_db_fields(contact: dict[str, Any], row: dict[str, Any] | None) -> dict
 
 
 def _name_score(label: str, query: str) -> int:
-    from services.evolution_discovery import name_query_matches
+    from services.evolution_discovery import fold, name_query_matches
 
     if not label or not query:
         return 0
-    if label.casefold() == query.casefold():
+    if fold(label) == fold(query):
         return 100
     if name_query_matches(label, query):
         return 85

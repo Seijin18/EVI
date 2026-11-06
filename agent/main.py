@@ -26,16 +26,19 @@ class AgentApplicationState:
 app_state = AgentApplicationState()
 
 
-def _persist_turn(session_id: str, user_text: str, assistant_text: str) -> None:
+def _persist_turn(session_id: str, user_text: str, assistant_text: str) -> bool:
+    """Grava o par user/assistant; devolve se gravou (o handler do Telegram só grava se não)."""
     if not os.getenv("DATABASE_URL"):
-        return
+        return False
     try:
         from db import save_message
 
         save_message(session_id, "user", user_text)
         save_message(session_id, "assistant", assistant_text)
+        return True
     except Exception as exc:
         soft_fail("main.persist_turn", exc)
+        return False
 
 
 def _hydrate_memory(session_id: str) -> None:
@@ -392,12 +395,13 @@ def _chat_turn(request: ChatRequest, session_id: str, collector) -> Dict[str, An
         for msg in output_messages[-16:]:
             memory.add(msg)
 
-        _persist_turn(session_id, request.message, ai_content)
+        persisted = _persist_turn(session_id, request.message, ai_content)
         return {
             "response": ai_content,
             "session_id": session_id,
             "tools": tool_audit,
             "output_messages": output_messages,
+            "persisted": persisted,
         }
 
     except Exception as e:

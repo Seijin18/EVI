@@ -24,3 +24,4 @@ Ordem: [`BACKLOG.md`](../BACKLOG.md) → "Fila atual".
 | `evi-approval-inbox` | Depois de `evi-capability-gaps`: migra as confirmações criadas pelos três anteriores |
 | `evi-backup-restore` | F13 (segurança, médio); independente dos demais, 0 LLM — pode ser ativado logo após `evi-contact-policy` |
 | `evi-answer-validation` | 27/10, do artigo KDMiLe 2025: verificador de resposta (sombra), rigor das avaliações, juiz amostral; independente, ~20 chamadas de LLM/semana — pode entrar logo após `evi-contact-policy` |
+| `evi-contact-identity` | 06/11, da falha da busca "Lígia": identidade validada do contato (telefone E.164 único, pessoa × grupo, busca em SQL); depois de `evi-contact-policy` (ambos tocam `whatsapp_contacts`/`db.py`); 0 LLM |

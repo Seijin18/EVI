@@ -24,6 +24,7 @@ para o maior, respeitando dependências. Verify de todos usa `evi-sim --llm fill
 | 68 | `evi-workshop-sandbox` | A propor | por job pedido (Haiku 5.5 ZDR, ~US$ 0,02/job) | Oficina em container, só arquivos/CLI, orçamento próprio |
 | 69 | `evi-answer-validation` | Proposto ([`queued/`](queued/)) | verificador 0; juiz amostral ~20 chamadas/semana (OpenRouter ZDR) | Confere a resposta do chat contra as tools (sombra), IC de Wilson e κ nas avaliações, juiz de outra família em ~10 % dos turnos; entra no relatório semanal. Independente: pode entrar logo após #61 |
 | 70 | `evi-direct-answers` | **Depois da medição do #69** | 0 | Atalho sem LLM para agenda, tarefas e pendências (ver roadmap, "Futuro — do artigo KDMiLe 2025"); só se p95/erros do chat justificarem |
+| 71 | `evi-contact-identity` | Proposto ([`queued/`](queued/)) | 0 | Identidade validada do contato: `kind` (pessoa/grupo), `phone_e164` único (9º dígito BR), busca em SQL com pessoa antes de grupo, `/contatos duplicados` com fusão confirmada. Origem: falha da busca "Lígia" em 29/10; depende de #61 (`contact-policy`) só pela ordem em `db.py` |
 | 69 | `evi-study-summaries` | A propor | por toque em [resumo] | Resumo de material/aula, plano de ensino → prazos, revisão |
 | 70 | `evi-direct-send` (fase 1) | A propor | 0 no envio | Envio WhatsApp + e-mail aprovando cada um; libera com aprovação sem edição ≥ 70 % no #66 |
 | 71 | `evi-gap-to-proposal` | A propor | por exportação | Lacuna → rascunho de change gerado na oficina |

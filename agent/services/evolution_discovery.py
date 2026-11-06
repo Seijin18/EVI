@@ -68,15 +68,23 @@ def _chat_label(row: dict[str, Any]) -> str:
     return _contact_label(row)
 
 
+def fold(text: str) -> str:
+    """Casefold + strip accents, so "Lígia" and "ligia" are the same name."""
+    import unicodedata
+
+    decomposed = unicodedata.normalize("NFKD", (text or "").casefold())
+    return "".join(c for c in decomposed if not unicodedata.combining(c)).strip()
+
+
 def _query_tokens(query: str) -> list[str]:
-    return [t for t in re.split(r"\s+", (query or "").casefold().strip()) if len(t) >= 2]
+    return [t for t in re.split(r"\s+", fold(query)) if len(t) >= 2]
 
 
 def name_query_matches(label: str, query: str) -> bool:
     if not label or not query:
         return False
-    label_cf = label.casefold().strip()
-    q_cf = query.casefold().strip()
+    label_cf = fold(label)
+    q_cf = fold(query)
     if label_cf == q_cf:
         return True
     if len(label_cf) >= 3 and label_cf in q_cf:

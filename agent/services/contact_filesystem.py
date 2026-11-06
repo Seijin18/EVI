@@ -343,6 +343,12 @@ def _parse_profile(path: Path) -> tuple[str, str]:
     return jid, label or jid
 
 
+def _fold(text: str) -> str:
+    from services.evolution_discovery import fold
+
+    return fold(text)
+
+
 def _name_matches(label: str, query: str) -> bool:
     from services.evolution_discovery import name_query_matches
 
@@ -431,23 +437,19 @@ def collect_known_contacts() -> list[dict[str, Any]]:
         soft_fail("contact_filesystem.collect_known_contacts.commitment_sources", exc)
 
     try:
-        from services.contact_registry import merge_db_fields, touch_contact
+        from db import bulk_touch_whatsapp_labels, init_db
+        from services.contact_registry import db_contacts_map, merge_db_fields
         from services.evolution_discovery import fetch_evolution_contacts
 
-        for c in fetch_evolution_contacts():
+        evolution = fetch_evolution_contacts()
+        init_db()
+        bulk_touch_whatsapp_labels([(c["jid"], c.get("label") or "") for c in evolution])
+        db_rows = db_contacts_map()
+        for c in evolution:
             jid = c["jid"]
             label = c.get("label") or jid
-            touch_contact(jid, whatsapp_label=label)
+            row = db_rows.get(jid)
             existing = by_jid.get(jid)
-            row = None
-            try:
-                from db import get_whatsapp_contact, init_db
-
-                init_db()
-                row = get_whatsapp_contact(jid)
-            except Exception as exc:
-                from services.soft_fail import soft_fail
-                soft_fail("contact_filesystem.collect_known_contacts.db_lookup", exc)
             if existing:
                 merged = merge_db_fields(existing, row)
                 by_jid[jid] = merged
@@ -478,6 +480,15 @@ def resolve_contact_for_query(query: str) -> tuple[tuple[str, str], str] | tuple
     if not q:
         return None, "Informe o nome ou telefone do contato."
     matches = search_contacts(q, limit=5)
+    if len(matches) > 1:
+        # Pessoa vence grupo; entre pessoas, o único nome exato vence os parciais.
+        direct = [c for c in matches if not (c.get("jid") or "").endswith("@g.us")]
+        if direct:
+            matches = direct
+        if len(matches) > 1:
+            exact = [c for c in matches if _fold(c.get("label") or "") == _fold(q)]
+            if len(exact) == 1:
+                matches = exact
     if len(matches) > 1:
         names = ", ".join(c.get("label") or "?" for c in matches)
         return None, f"Vários contatos correspondem a «{q}»: {names}. Seja mais específico."
@@ -518,7 +529,7 @@ def search_contacts(query: str, *, limit: int = 5) -> list[dict[str, Any]]:
         label = c.get("label") or ""
         jid = c.get("jid") or ""
         score = 0
-        if label.casefold() == q.casefold():
+        if _fold(label) == _fold(q):
             score = 100
         elif _name_matches(label, q):
             score = 80
@@ -537,7 +548,14 @@ def search_contacts(query: str, *, limit: int = 5) -> list[dict[str, Any]]:
         if score:
             scored.append((score, c))
 
-    scored.sort(key=lambda x: (-x[0], (x[1].get("label") or "").casefold()))
+    # Mesmo score: chat direto antes de grupo (quem procura "Lígia" quer a pessoa).
+    scored.sort(
+        key=lambda x: (
+            -x[0],
+            (x[1].get("jid") or "").endswith("@g.us"),
+            (x[1].get("label") or "").casefold(),
+        )
+    )
     seen_jids: set[str] = set()
     out: list[dict[str, Any]] = []
     for _, c in scored:
