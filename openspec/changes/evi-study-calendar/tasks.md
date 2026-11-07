@@ -1,8 +1,8 @@
 ## 1. Grade
 
-- [ ] 1.1 `study_csv.parse` (delimitador, datas, tipos, erros por linha, chave estável) + `/grade modelo`
+- [ ] 1.1 `study_csv.parse` (delimitador, datas, tipos, erros por linha, chave estável) + `/grade modelo` (novo `sendDocument` em `telegram_notify`)
   - SCN-STUDY-01
-  - Files: `agent/services/study_csv.py`, `tests/unit/test_study_csv.py`, `tests/fixtures/study/grade_exemplo.csv`
+  - Files: `agent/services/study_csv.py`, `agent/services/telegram_notify.py`, `tests/unit/test_study_csv.py`, `tests/fixtures/study/grade_exemplo.csv`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_study_csv.py -q`
 
 - [ ] 1.2 Tabelas `study_sessions` e `study_material`; diff de reimportação (criar/atualizar/remover com pergunta)
@@ -33,6 +33,11 @@
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_study.py -q` e `./scripts/evi-test rag`
 
 ## 3. Briefing, comandos e fechamento
+
+- [ ] 2.3 `watched_folders/estudos` entra no backup cifrado (tar `estudos.tar.gpg`, só se existir) e na verificação
+  - SCN-STUDY-08
+  - Files: `scripts/evi-backup`, `tests/unit/test_backup.py`, `docs/operations.md`
+  - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_backup.py -q`
 
 - [ ] 3.1 Linha "📚" no briefing da manhã em dia de aula; `/estudos`; `/ajuda`
   - SCN-STUDY-07

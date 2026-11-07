@@ -46,3 +46,11 @@ On a day with classes, the morning briefing SHALL show one line per class with t
 - **GIVEN** Metodologia today at 19:00 with 2 materials
 - **WHEN** the morning briefing is assembled
 - **THEN** it contains "📚 19:00 Metodologia — Revisão bibliográfica · 2 materiais"
+
+### Requirement: Study material is part of the encrypted backup
+The backup SHALL include the study material folder (`watched_folders/estudos`) when it exists, so that restoring the database does not leave `study_material` rows pointing at missing files.
+
+#### Scenario: SCN-STUDY-08
+- **GIVEN** the study folder exists and holds files
+- **WHEN** the backup runs
+- **THEN** an encrypted `estudos.tar.gpg` is written, listed in the manifest with its entry count, and checked by `--verify`

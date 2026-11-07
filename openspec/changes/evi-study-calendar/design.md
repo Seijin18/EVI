@@ -79,3 +79,33 @@ Resumos e LLM; Moodle/Classroom; grupo da turma; criar agenda; arquivos > 20 MB 
 ## RAM
 
 Sem container novo. `python-docx`/`python-pptx` são puros Python (poucos MB).
+
+## Sincronização com o código e decisões (2026-11-07)
+
+Conferido contra o código atual (depois de arquivar contact-policy, contact-identity, conversation-search,
+backup-restore e answer-validation); valem as decisões acima, com:
+
+- **Agenda "Estudos" por ID (decisão)**: o escopo OAuth atual (`calendar.events`) **não lista agendas**, então a
+  escolha "por nome" não funciona. A agenda é informada por `EVI_STUDY_CALENDAR_ID` (ID completo,
+  `…@group.calendar.google.com`, criada pelo usuário no Google Calendar). Sem a variável: `/grade` gera o relatório
+  e os choques, mas **publicar é recusado** com a explicação de como configurar. Os scripts recebem `calendar_id`
+  no payload (o do estudo, não o `WINDMILL_CALENDAR_ID` do dia a dia).
+- **Update/delete**: `calendar.events` já permite atualizar e apagar; o que falta é código (`update_event.py`,
+  `delete_event.py`). **Implantar** os scripts no Windmill (`scripts/wmill-sync.sh`) é ação do usuário em produção;
+  antes disso, publicar/remover falham com mensagem honesta ("script não implantado"). Os testes usam o fake.
+- **Confirmações persistidas (decisão)**: tabela `study_pending(id, kind, payload JSONB, chat_id, created_at,
+  expires_at, consumed_at)` (em vez da memória do `p1:`, que some num reinício e não suporta o prazo de 30 dias do
+  material). Prefixo de callback próprio `s1:y|n:<id>`, uso único, ligado ao chat e ao usuário permitidos, TTL 24 h
+  para publicar/remover e 30 dias para material; ramo próprio em `process_telegram_update`. O `evi-approval-inbox`
+  migra isso depois (`study_publish`, `study_remove`, `study_material`).
+- **Sem tool do LLM**: o fluxo é determinístico (sem `@tool`), então não entra em `WRITE_TOOLS`; o serviço chama o
+  RAG em código (`ingest_university_pdf` não passa por `@guarded_write` quando chamado direto).
+- **`/grade modelo` como documento**: não existe `sendDocument`; entra em `telegram_notify` (task 1.1).
+- **Briefing**: as dívidas são um grupo dentro da seção WhatsApp; a seção "📚 Estudos" nova entra em `LIMITS`,
+  `COLLAPSE_ORDER`, nos títulos e na lista de fontes de `assemble_briefing`, antes da seção WhatsApp.
+- **Dependências**: `python-docx` e `python-pptx` entram pinadas em `requirements.txt` (rebuild do `agent-api`).
+- **Embedding**: padrão Ollama (`nomic-embed-text`); se indisponível, o material é guardado e marcado
+  `sem_indice` (reindexável depois), nunca descartado.
+- **Backup**: `watched_folders/estudos` **entra** no backup cifrado (novo tar `estudos.tar.gpg`, só se o diretório
+  existir), senão restaurar o banco deixaria `study_material.path` apontando para nada (task 2.3).
+- **Testes**: o fake do Google ganha PATCH/DELETE de evento (task 1.3).
