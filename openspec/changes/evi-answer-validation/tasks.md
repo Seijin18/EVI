@@ -17,10 +17,10 @@
 
 ## 2. Rigor das avaliações
 
-- [ ] 2.1 `testing/llm_eval/stats.py` (Wilson 95 %), saída com intervalo em `debt`/`task`/`promise`, gate `--min-lower-bound`, `--per-model`
+- [ ] 2.1 `testing/llm_eval/stats.py` (Wilson 95 %), saída com intervalo em `debt`/`task`/`promise`, gate `--min-lower-bound` (o isolamento por modelo já existe em `--model`)
   - SCN-VAL-05
   - Files: `agent/testing/llm_eval/stats.py`, `agent/testing/llm_eval/debt.py`, `agent/testing/llm_eval/task.py`, `agent/testing/llm_eval/promise.py`, `tests/unit/test_llm_eval.py`
-  - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_llm_eval.py -q` e `./scripts/evi-test llm-eval debt --per-model`
+  - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_llm_eval.py -q` e `./scripts/evi-test llm-eval debt --model <M1,M2>`
 
 - [ ] 2.2 `llm-eval label-sheet` (CSV cego, embaralhado) e `llm-eval kappa` (κ de Cohen contra o dataset); `docs/testing.md`
   - SCN-VAL-06
@@ -37,7 +37,7 @@
 - [ ] 3.2 `llm-eval answer`: respostas boas vs. com dado inventado / ação não feita (≥ 24 casos); o juiz precisa separá-las
   - SCN-VAL-07
   - Files: `agent/testing/llm_eval/answer.py`, `agent/testing/cli.py`, `tests/eval/answer_cases.yaml`, `tests/unit/test_llm_eval.py`
-  - Verify: `./scripts/evi-test llm-eval answer --per-model`
+  - Verify: `./scripts/evi-test llm-eval answer --model <M1,M2>`
 
 - [ ] 3.3 Relatório semanal: taxa de `unsupported_claim` por tipo, notas do juiz (média e % < 4), reações 👍/👎; `docs/operations.md`
   - SCN-VAL-08

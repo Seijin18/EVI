@@ -39,7 +39,7 @@ testes e simulação. Specs: `agent-api`, `testing`. Sem container novo. Nova su
 
 ## Validação em uso real
 
-Janela de 14 dias após ligar: taxa de `unsupported_claim` medida em modo sombra e revisada à mão em
+Janela de 14 dias após ligar: taxa de `action_without_tool/unsourced_*` medida em modo sombra e revisada à mão em
 até 40 turnos sinalizados (falso positivo ≤ 5 % libera o `rewrite`); média de fundamentação do juiz
 ≥ 4,5 e ≤ 10 % dos turnos amostrados com nota < 4; κ entre dataset e rótulos do usuário registrado.
 

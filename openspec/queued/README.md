@@ -19,7 +19,6 @@ Ordem (06/11, por relevância e consumo de LLM; dependências respeitadas): [`BA
 
 | Change | Por que está aqui |
 |---|---|
-| `evi-answer-validation` | 27/10, do artigo KDMiLe 2025: verificador de resposta (sombra), rigor das avaliações, juiz amostral; independente, ~20 chamadas de LLM/semana — pode entrar logo após `evi-contact-policy` |
 | `evi-study-calendar` | Fila de 20/10 (`evi-contact-policy` arquivado em 07/11); 0 LLM |
 | `evi-capability-gaps` | Depois de `evi-study-calendar`; ~0 LLM |
 | `evi-approval-inbox` | Depois de `evi-capability-gaps`: migra as confirmações criadas pelos três anteriores |
