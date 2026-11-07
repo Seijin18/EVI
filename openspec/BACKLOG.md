@@ -15,23 +15,23 @@ para o maior, respeitando dependências. Verify de todos usa `evi-sim --llm fill
 |---|--------|--------|-------------------------|--------|
 | 60 | `evi-test-llm-budget` | **Done** (2026-10-20) | 0 (reduz o dos testes) | `evi-sim --llm fill`, cache do `llm-eval` |
 | 61 | `evi-contact-policy` | **Ativo** | 0 | Ler/enviar por contato e grupo; grupos fora por padrão; comandos com confirmação; apagar dados |
-| 62 | `evi-study-calendar` | Proposto ([`queued/`](queued/)) | 0 (embedding local) | Grade CSV → agenda "Estudos"; material pelo Telegram associado à aula; 📚 no briefing |
-| 63 | `evi-capability-gaps` | Proposto ([`queued/`](queued/)) | ~0 (tool no turno existente) | Lacunas registradas sem restrição inventada; 🧩 no relatório; exportar para `proposals-inbox/` |
-| 64 | `evi-approval-inbox` | Proposto ([`queued/`](queued/)) | 0 | Caixa de aprovação única (`proposals`), `/pendentes`, expiração, níveis de autonomia, API |
-| 65 | `evi-meeting-prep` | A propor | 0 (determinístico) | Ficha 30 min antes do evento: quem é, últimas conversas, pendências |
-| 66 | `evi-reply-drafts` | A propor | 1 chamada por rascunho **pedido** | Rascunho de resposta WhatsApp (`wa.me`) e e-mail (Gmail drafts), via caixa de aprovação |
-| 67 | `evi-incoming-requests` | A propor | juiz só no ambíguo (padrão = gatilho) | Pedido recebido no WhatsApp → proposta "tarefa + resposta confirmando" |
-| 68 | `evi-workshop-sandbox` | A propor | por job pedido (Haiku 5.5 ZDR, ~US$ 0,02/job) | Oficina em container, só arquivos/CLI, orçamento próprio |
-| 69 | `evi-answer-validation` | Proposto ([`queued/`](queued/)) | verificador 0; juiz amostral ~20 chamadas/semana (OpenRouter ZDR) | Confere a resposta do chat contra as tools (sombra), IC de Wilson e κ nas avaliações, juiz de outra família em ~10 % dos turnos; entra no relatório semanal. Independente: pode entrar logo após #61 |
-| 70 | `evi-direct-answers` | **Depois da medição do #69** | 0 | Atalho sem LLM para agenda, tarefas e pendências (ver roadmap, "Futuro — do artigo KDMiLe 2025"); só se p95/erros do chat justificarem |
-| 71 | `evi-contact-identity` | Proposto ([`queued/`](queued/)) | 0 | Identidade validada do contato: `kind` (pessoa/grupo), `phone_e164` único (9º dígito BR), busca em SQL com pessoa antes de grupo, `/contatos duplicados` com fusão confirmada. Origem: falha da busca "Lígia" em 29/10; depende de #61 (`contact-policy`) só pela ordem em `db.py` |
-| 72 | `evi-conversation-search` | Proposto ([`queued/`](queued/)) | 0 | Tool somente leitura `search_whatsapp_conversation`: termo sem acento/caixa na timeline local do contato, trechos com data/hora, quem falou e contexto ±1; respeita `contact_policy`; sem Evolution/backfill automático. Origem: "tem algo sobre o Marcelo na conversa com a Lígia?" (29/10); depois de #61 e #71 |
-| 69 | `evi-study-summaries` | A propor | por toque em [resumo] | Resumo de material/aula, plano de ensino → prazos, revisão |
-| 70 | `evi-direct-send` (fase 1) | A propor | 0 no envio | Envio WhatsApp + e-mail aprovando cada um; libera com aprovação sem edição ≥ 70 % no #66 |
-| 71 | `evi-gap-to-proposal` | A propor | por exportação | Lacuna → rascunho de change gerado na oficina |
-| 72 | `evi-capture-forward` | A propor | por item enviado (visão) | Encaminhar/foto → tarefa, lembrete, boleto |
-| 73 | `evi-backup-restore` | Proposto ([`queued/`](queued/)) | 0 | Backup diário cifrado (GPG) de `evidb`/`windmill`/memória/`.env`, retenção 7+4, verificação de restauração semanal, alerta no watchdog (F13) |
-| 73 | `evi-night-shift` | A propor | lote diário (maior consumo) | Preparar de madrugada o que o dia pede; relatório "o que fiz por você" |
+| 62 | `evi-contact-identity` | Proposto ([`queued/`](queued/)) | 0 | Identidade validada do contato: `kind` (pessoa/grupo), `phone_e164` único (9º dígito BR), busca em SQL com pessoa antes de grupo, `/contatos duplicados` com fusão confirmada. Origem: falha da busca "Lígia" em 29/10; depende de #61 (`contact-policy`) só pela ordem em `db.py` |
+| 63 | `evi-conversation-search` | Proposto ([`queued/`](queued/)) | 0 | Tool somente leitura `search_whatsapp_conversation`: termo sem acento/caixa na timeline local do contato, trechos com data/hora, quem falou e contexto ±1; respeita `contact_policy`; sem Evolution/backfill automático. Origem: "tem algo sobre o Marcelo na conversa com a Lígia?" (29/10); depois de #61 e #62 |
+| 64 | `evi-backup-restore` | Proposto ([`queued/`](queued/)) | 0 | Backup diário cifrado (GPG) de `evidb`/`windmill`/memória/`.env`, retenção 7+4, verificação de restauração semanal, alerta no watchdog (F13) |
+| 65 | `evi-answer-validation` | Proposto ([`queued/`](queued/)) | verificador 0; juiz amostral ~20 chamadas/semana (OpenRouter ZDR) | Confere a resposta do chat contra as tools (sombra), IC de Wilson e κ nas avaliações, juiz de outra família em ~10 % dos turnos; entra no relatório semanal. Independente de #62–#64; entra após #61 |
+| 66 | `evi-study-calendar` | Proposto ([`queued/`](queued/)) | 0 (embedding local) | Grade CSV → agenda "Estudos"; material pelo Telegram associado à aula; 📚 no briefing |
+| 67 | `evi-capability-gaps` | Proposto ([`queued/`](queued/)) | ~0 (tool no turno existente) | Lacunas registradas sem restrição inventada; 🧩 no relatório; exportar para `proposals-inbox/` |
+| 68 | `evi-approval-inbox` | Proposto ([`queued/`](queued/)) | 0 | Caixa de aprovação única (`proposals`), `/pendentes`, expiração, níveis de autonomia, API |
+| 69 | `evi-meeting-prep` | A propor | 0 (determinístico) | Ficha 30 min antes do evento: quem é, últimas conversas, pendências |
+| 70 | `evi-direct-answers` | **Depois da medição do #65** | 0 | Atalho sem LLM para agenda, tarefas e pendências (ver roadmap, "Futuro — do artigo KDMiLe 2025"); só se p95/erros do chat justificarem |
+| 71 | `evi-incoming-requests` | A propor | juiz só no ambíguo (padrão = gatilho) | Pedido recebido no WhatsApp → proposta "tarefa + resposta confirmando" |
+| 72 | `evi-reply-drafts` | A propor | 1 chamada por rascunho **pedido** | Rascunho de resposta WhatsApp (`wa.me`) e e-mail (Gmail drafts), via caixa de aprovação |
+| 73 | `evi-direct-send` (fase 1) | A propor | 0 no envio | Envio WhatsApp + e-mail aprovando cada um; libera com aprovação sem edição ≥ 70 % no #72 |
+| 74 | `evi-study-summaries` | A propor | por toque em [resumo] | Resumo de material/aula, plano de ensino → prazos, revisão |
+| 75 | `evi-capture-forward` | A propor | por item enviado (visão) | Encaminhar/foto → tarefa, lembrete, boleto |
+| 76 | `evi-workshop-sandbox` | A propor | por job pedido (Haiku 5.5 ZDR, ~US$ 0,02/job) | Oficina em container, só arquivos/CLI, orçamento próprio |
+| 77 | `evi-gap-to-proposal` | A propor | por exportação | Lacuna → rascunho de change gerado na oficina |
+| 78 | `evi-night-shift` | A propor | lote diário (maior consumo) | Preparar de madrugada o que o dia pede; relatório "o que fiz por você" |
 | — | `evi-console` | Futuro | 0 | Interface desktop/Android (PWA + Mini App), sobre a API |
 
 ## Fila anterior (revisões de produto — 10 e 18 Out 2026)

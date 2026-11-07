@@ -332,7 +332,7 @@ Fonte: Araújo & Vega-Oliveros, "Beyond Retrieval: Bidirectional Neuro-Symbolic 
 Graph-RAG" (KDMiLe 2025). Revisão de 27/10/2026. O que a base já tem de equivalente: regra determinística
 primeiro e LLM só no ambíguo (dívidas, tarefas), falha segura, fatos estruturados no prompt, atalhos
 por regex (`telegram_list`, `direct_task`, revisão de compromissos), avaliações com limiar. O que
-entra agora está em `queued/evi-answer-validation` (#69). Abaixo, o que ficou **de fora de propósito** e
+entra agora está em `queued/evi-answer-validation` (#65). Abaixo, o que ficou **de fora de propósito** e
 quando reabrir.
 
 | Ideia | O que o artigo faz | Como adaptar ao EVI | Reabrir quando |
