@@ -44,17 +44,16 @@ def test_identical_reimport_has_no_effect():
 
 
 def test_scn_study_02_moved_class_updates_and_missing_is_only_listed():
-    stored = _stored(_rows())
-    # Metodologia ends later (description/end change) and Cálculo row is gone
+    stored = _stored(_rows(CSV + "Cálculo;01/12/2026;10:00;11:00;L4;aula;\n"))
+    # Metodologia ends later (description/end change) and one Cálculo row is gone
     new = CSV.replace("19:00;21:00;Revisão", "19:00;20:00;Revisão").split("\n")
-    new = [ln for ln in new if not ln.startswith("Cálculo")]
     plan = study.plan_import(_rows("\n".join(new)), stored)
     assert [r.discipline for r in plan.update] == ["Metodologia"]
     assert plan.update[0].key == stored[0]["key"], "same key: updated in place, not recreated"
     assert [s["discipline"] for s in plan.remove] == ["Cálculo"]
     assert not plan.create
     # the plan only lists; nothing in it deletes anything
-    assert "perguntar" in study.report_text(plan)
+    assert "só apago se você confirmar" in study.report_text(plan)
 
 
 def test_start_change_is_a_move_not_create_plus_remove():
@@ -110,7 +109,7 @@ def test_report_counts_and_does_not_leak_description_or_control_chars():
     assert "\x1b" not in rep and "\r" not in rep
     assert all(len(ln) < 200 for ln in rep.splitlines())
     assert "Erros: 1" in rep and "linha 7" in rep
-    assert "1 novas, 0 alteradas, 1 a remover (perguntar), 0 sem mudança" in rep
+    assert "1 novas, 0 alteradas, 0 sem mudança" in rep and "1 sumiram da planilha" in rep
 
 
 def test_sanitize_name_limits_and_strips():
@@ -408,13 +407,12 @@ def test_past_reminders_are_skipped(env):
 
 def test_scn_study_02_moved_class_updates_own_event_and_removal_is_asked(env):
     db, integ = env
-    (r,) = _import(db)
+    (r,) = _import(db, FLOW_CSV + "Metodologia;17/11/2026;19:00;21:00;Extra;aula;Sala 1\n")
     _tap(db, r, "y", integ)
     ev = {k: s["event_id"] for k, s in db.sessions.items() if s["event_id"]}
-    moved = FLOW_CSV.replace("08:00;10:00;P1", "08:00;11:00;P1").splitlines()
-    moved = [ln for ln in moved if not ln.startswith("Metodologia")]
-    pub, rem = _import(db, "\n".join(moved))
-    assert "Metodologia" in rem.text and "Remover" in rem.keyboard["inline_keyboard"][0][0]["text"]
+    moved = FLOW_CSV.replace("08:00;10:00;P1", "08:00;11:00;P1")
+    pub, rem = _import(db, moved)
+    assert "Metodologia" in rem.text and "Apagar" in rem.keyboard["inline_keyboard"][0][0]["text"]
     integ.calls.clear()
     assert "1 atualizada" in _tap(db, pub, "y", integ)
     assert [op for op, _ in integ.calls] == ["update_event"]
@@ -425,15 +423,14 @@ def test_scn_study_02_moved_class_updates_own_event_and_removal_is_asked(env):
     assert "Removido(s): 1" in _tap(db, rem, "y", integ)
     assert [op for op, _ in integ.calls] == ["delete_event"]
     assert integ.calls[0][1]["event_id"] in ev.values()
-    assert [s["status"] for s in db.sessions.values() if s["discipline"] == "Metodologia"] == ["removed"]
+    assert [s["status"] for s in db.sessions.values() if s["discipline"] == "Metodologia"] == ["published", "removed"]
 
 
 def test_remove_keep_deletes_nothing(env):
     db, integ = env
-    (r,) = _import(db)
+    (r,) = _import(db, FLOW_CSV + "Metodologia;17/11/2026;19:00;21:00;Extra;aula;Sala 1\n")
     _tap(db, r, "y", integ)
-    only = "\n".join(FLOW_CSV.splitlines()[:2])
-    _pub, rem = _import(db, only)
+    _pub, rem = _import(db, FLOW_CSV)
     integ.calls.clear()
     assert "mantido" in _tap(db, rem, "n", integ)
     assert integ.calls == []
@@ -551,7 +548,7 @@ def test_start_change_updates_the_old_event_in_place(env):
     integ.calls.clear()
     replies = _import(db, SEM_CSV + AULA_X.replace("19:00;21:00", "20:00;22:00"))
     assert len(replies) == 1 and "horário alterado" in replies[0].text
-    assert "Remover" not in str(replies[0].keyboard)
+    assert "Apagar" not in str(replies[0].keyboard)
     msg = _tap(db, replies[0], "y", integ)
     assert "1 atualizada(s)" in msg
     assert [op for op, _ in integ.calls] == ["update_event"]
@@ -596,12 +593,13 @@ def test_ambiguous_move_keeps_create_plus_remove(env):
 def test_removing_a_published_exam_cancels_only_its_reminders(env):
     db, integ = env
     (r,) = _import(db, SEM_CSV + "Estatística;27/11/2026;08:00;10:00;P1;prova;\n"
-                   "Física;28/11/2026;08:00;10:00;P1;prova;\n")
+                   "Estatística;05/12/2026;08:00;10:00;P2;prova;\n")
     _tap(db, r, "y", integ)
-    n_fis = {k for k in db.reminders if db.sessions[k[0]]["discipline"] == "Física"}
-    _pub, rem = _import(db, SEM_CSV + "Física;28/11/2026;08:00;10:00;P1;prova;\n")
+    gone = {k[0] for k in db.reminders if db.sessions[k[0]]["description"] == "P1"}
+    kept = {k for k in db.reminders if k[0] not in gone}
+    _pub, rem = _import(db, SEM_CSV + "Estatística;05/12/2026;08:00;10:00;P2;prova;\n")
     assert "Removido(s): 1" in _tap(db, rem, "y", integ)
-    assert {k for k in db.reminders} == n_fis and len(db.cancelled) == 2
+    assert {k for k in db.reminders} == kept and len(db.cancelled) == 2
 
 
 def test_100_rows_publish_40_per_tap_and_resend_completes_without_duplicates(env):
@@ -650,11 +648,11 @@ def test_event_id_not_saved_asks_to_check_the_calendar(env):
 
 def test_old_remove_button_is_dead_after_a_newer_import(env):
     db, integ = env
-    (r,) = _import(db)
+    full = FLOW_CSV + "Cálculo;02/12/2026;10:00;11:00;L5;aula;\n"
+    (r,) = _import(db, full)
     _tap(db, r, "y", integ)
-    only = "\n".join(FLOW_CSV.splitlines()[:2])  # A: Metodologia/Estatística only -> asks to remove Cálculo
-    _pub_a, rem_a = _import(db, only)
-    _import(db)  # B: brings it back
+    _pub_a, rem_a = _import(db, FLOW_CSV)  # A: drops one Cálculo row -> asks to remove it
+    _import(db, full)  # B: brings it back
     integ.calls.clear()
     assert "expirou" in _tap(db, rem_a, "y", integ)
     assert integ.calls == []
@@ -693,11 +691,11 @@ def test_never_deletes_or_updates_remotely_without_an_own_event_id(env):
                             status="published")
     db.upsert_study_session("gone", date(2026, 12, 1), "08:00", "09:00", "Física", "aula",
                             status="published")
-    pub, rem = _import(db, SEM_CSV + SEM_X)
+    pub, rem = _import(db, SEM_CSV + SEM_X + "Física;02/12/2026;08:00;09:00;;aula;\n")
     assert "Sem aula: Metodologia" in rem.text
     _tap(db, pub, "y", integ)
     _tap(db, rem, "y", integ)
-    assert integ.calls == []
+    assert [op for op, _ in integ.calls] == ["schedule_event"]  # only the new Física row
     assert db.sessions["loc"]["status"] == "removed" and db.sessions["gone"]["status"] == "removed"
 
 
@@ -1410,3 +1408,17 @@ def test_failing_index_is_sem_indice_and_a_crashing_thread_is_swallowed(monkeypa
     th = _REAL_SCHEDULE({"id": 1}, d)
     th.join(5)  # the exception did not escape the thread
     assert not th.is_alive()
+
+
+def test_a_sheet_only_speaks_for_its_own_disciplines(env):
+    """Two sheets for two disciplines: the second never offers to delete the first's classes."""
+    db, integ = env
+    (a,) = _import(db, "disciplina;data;inicio;fim;descricao;tipo;local\n"
+                       "Artigos;10/11/2026;09:00;12:00;;aula;\n")
+    _tap(db, a, "y", integ)
+    replies = _import(db, "disciplina;data;inicio;fim;descricao;tipo;local\n"
+                          "Algoritmos;10/11/2026;19:00;21:00;;aula;\n")
+    assert len(replies) == 1, "no removal question for another discipline"
+    assert "Nada será apagado" in replies[0].text
+    assert "Artigos" not in replies[0].text
+    assert {s["status"] for s in db.sessions.values() if s["discipline"] == "Artigos"} == {"published"}

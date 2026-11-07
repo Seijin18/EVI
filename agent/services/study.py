@@ -133,7 +133,11 @@ def plan_import(rows: list[study_csv.StudyRow], existing_sessions: list[dict],
     Re-importing the same sheet yields no effect.
     """
     plan = ImportPlan()
-    stored = {s["key"]: s for s in existing_sessions}
+    # a sheet speaks only for the disciplines it contains: sessions of other disciplines
+    # (another sheet, another course) are neither removed, cancelled nor moved by it
+    scope = {_day_disc(r.discipline, None)[0] for r in rows}
+    stored = {s["key"]: s for s in existing_sessions
+              if not scope or _day_disc(s.get("discipline", ""), None)[0] in scope}
     sem = _sem_index(rows)
     seen: set[str] = set()
     for row in rows:
@@ -185,9 +189,19 @@ def report_text(plan: ImportPlan, errors: list[str] | None = None,
                 warnings: list[str] | None = None) -> str:
     """Short pt-BR summary: counts, clashes, errors. Only discipline/date/time/kind appear."""
     lines = [
-        f"Grade: {len(plan.create)} novas, {len(plan.update)} alteradas, "
-        f"{len(plan.remove)} a remover (perguntar), {len(plan.unchanged)} sem mudança."
+        f"📚 Grade lida: {len(plan.create)} novas, {len(plan.update)} alteradas, "
+        f"{len(plan.unchanged)} sem mudança."
     ]
+    rows = plan.create + plan.update + plan.unchanged + [n for _, n in plan.moved]
+    by_disc: dict[str, list] = {}
+    for r in rows:
+        by_disc.setdefault(sanitize_name(r.discipline), []).append(r.date)
+    for name, days in list(by_disc.items())[:5]:
+        lines.append(f"• {name}: {len(days)} encontro(s), {min(days):%d/%m} a {max(days):%d/%m}")
+    lines.append(
+        f"⚠️ {len(plan.remove)} sumiram da planilha (só apago se você confirmar)."
+        if plan.remove else "Nada será apagado da agenda."
+    )
     if plan.moved:
         lines.append(f"{len(plan.moved)} com horário alterado (atualizo o evento no lugar).")
     if plan.cancel:
@@ -208,7 +222,7 @@ def report_text(plan: ImportPlan, errors: list[str] | None = None,
         if len(plan.clashes) > 5:
             lines.append(f"- … e mais {len(plan.clashes) - 5}")
     if plan.remove:
-        lines.append("Sumiram da planilha (só removo se você confirmar):")
+        lines.append("Sumiram da planilha:")
         for s in plan.remove[:5]:
             d = s.get("date")
             ds = d.strftime("%d/%m") if hasattr(d, "strftime") else sanitize_name(d, 10)
@@ -386,7 +400,8 @@ def import_csv(raw: bytes, chat_id, db_mod=None) -> list[Reply]:
         p = new_pending("study_publish", {"keys": keys, "moved_from": moved_from},
                         str(chat_id), TTL_PUBLISH)
         store_pending(p, db)
-        text += f"\n\nPublicar {len(keys)} na agenda Estudos?"
+        text += (f"\n\nCriar/atualizar {len(keys)} evento(s) na agenda Estudos? "
+                 "(publicar nunca apaga nada)")
         replies.append(Reply(text, _keyboard(p.id, "✅ Publicar", "✖ Cancelar")))
     else:
         replies.append(Reply(text + "\n\nNada a publicar."))
@@ -397,12 +412,13 @@ def import_csv(raw: bytes, chat_id, db_mod=None) -> list[Reply]:
             str(chat_id), TTL_REMOVE)
         store_pending(rp, db)
         items = [("Sem aula: ", s) for s in plan.cancel] + [("", s) for s in plan.remove]
-        lines = [f"{len(items)} encontro(s) para remover da agenda "
-                 "(sem_aula ou não estão mais no .csv). Remover?"]
+        lines = [f"⚠️ ATENÇÃO — apagar da agenda Estudos: {len(items)} encontro(s) "
+                 "que não estão mais no .csv (ou foram marcados como sem aula)."]
         lines += [f"- {pre}{_session_line(s)}" for pre, s in items[:MAX_LIST_SHOWN]]
         if len(items) > MAX_LIST_SHOWN:
             lines.append(f"- … e mais {len(items) - MAX_LIST_SHOWN}")
-        replies.append(Reply("\n".join(lines), _keyboard(rp.id, "✅ Remover", "✖ Manter")))
+        lines.append("\nApagar esses eventos do Google Calendar?")
+        replies.append(Reply("\n".join(lines), _keyboard(rp.id, "🗑 Apagar da agenda", "↩ Manter")))
     return replies
 
 

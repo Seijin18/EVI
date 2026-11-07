@@ -20,7 +20,7 @@ steps:
         Estatística;{D12};;;Lista 3;entrega;;graduacao
     expect:
       reply_within_s: 30
-      reply_matches: "(?s)3 novas.*0 a remover.*Publicar 3 na agenda Estudos"
+      reply_matches: "(?s)3 novas.*Nada será apagado.*3 evento\\(s\\) na agenda Estudos"
       reply_not_matches: "Erros"
       telegram_message: {has_keyboard: true, callback_data_matches: "s1:[yn]:[\\w-]+", callback_data_max_bytes: 64}
       tools_not_called: [schedule_event]
@@ -63,7 +63,7 @@ steps:
         Estatística;{D12};;;Lista 3;entrega;;graduacao
     expect:
       reply_within_s: 30
-      reply_matches: "(?s)0 novas, 0 alteradas, 0 a remover.*3 sem mudança.*Nada a publicar"
+      reply_matches: "(?s)0 novas, 0 alteradas, 3 sem mudança.*Nada a publicar"
       telegram_message: {has_keyboard: false}
       calendar: {count: 2, by_calendar: {"estudos@group.calendar.google.com": 2, primary: 0}}
       postgres:
