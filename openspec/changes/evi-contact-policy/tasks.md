@@ -17,7 +17,7 @@
 
 ## 2. Comandos
 
-- [ ] 2.1 Resolução de alvo em código (nome, número, grupo; 0/1/N resultados) e confirmação com nome + número e botões `p1:` ✅/✖
+- [x] 2.1 Resolução de alvo em código (nome, número, grupo; 0/1/N resultados) e confirmação com nome + número e botões `p1:` ✅/✖
   - SCN-POL-04
   - Files: `agent/services/contact_policy.py`, `agent/services/telegram_handler.py`, `tests/unit/test_contact_policy.py`, `tests/unit/test_telegram_handler.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_contact_policy.py tests/unit/test_telegram_handler.py -q`

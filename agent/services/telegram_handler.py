@@ -277,6 +277,47 @@ def handle_briefing_callback(cq: Dict[str, Any]) -> Dict[str, Any]:
         return reply(_CB_ERROR, "error")
 
 
+_POL_ERROR = "Não consegui processar; nada mudou."
+
+
+def handle_policy_callback(cq: Dict[str, Any]) -> Dict[str, Any]:
+    """✅/✖ on a contact-policy confirmation (``p1:y|n:<id>``). Never the LLM.
+
+    Chat AND sender must be on the allowlist (fail closed if either is missing); the
+    pending id is single-use and expires, so a replay changes nothing."""
+    from services import contact_policy
+    from services import telegram_notify as tn
+
+    msg = cq.get("message") or {}
+    chat_id = (msg.get("chat") or {}).get("id")
+    from_id = (cq.get("from") or {}).get("id")
+    if chat_id is None or from_id is None or not (_chat_allowed(chat_id) and _chat_allowed(from_id)):
+        _log.info("telegram policy callback from disallowed chat/sender ignored")
+        return {"ok": True, "skipped": "chat not allowed"}
+    cq_id = str(cq.get("id") or "")
+    message_id = msg.get("message_id")
+    parts = str(cq.get("data") or "").split(":")
+    if len(parts) != 3 or parts[1] not in ("y", "n") or not parts[2]:
+        tn.answer_callback(cq_id, _POL_ERROR)
+        return {"ok": True, "callback": "invalid", "answer": _POL_ERROR}
+    try:
+        res = contact_policy.apply_confirmation(parts[2], parts[1] == "y", chat_id)
+    except Exception as exc:
+        from services.soft_fail import soft_fail
+
+        soft_fail("telegram_handler.policy_callback", exc)
+        tn.answer_callback(cq_id, _POL_ERROR)
+        return {"ok": True, "callback": "error", "answer": _POL_ERROR}
+    shown = {"applied": "✅ " + res.text, "cancelled": "✖ " + res.text}.get(res.status, res.text)
+    tn.answer_callback(cq_id, shown)
+    if message_id is not None:
+        if res.status in ("applied", "cancelled", "expired"):
+            tn.edit_message_text(chat_id, message_id, shown)
+        else:
+            tn.edit_reply_markup(chat_id, message_id, None)
+    return {"ok": True, "callback": res.status, "answer": shown}
+
+
 _REACTION_FEEDBACK = {"👍": "up", "👎": "down"}
 
 
@@ -561,6 +602,8 @@ def process_telegram_update(
 ) -> Dict[str, Any]:
     """Process one Telegram update dict; invoke_chat(message, session_id) -> {response: ...}."""
     if update.get("callback_query"):
+        if str((update["callback_query"] or {}).get("data") or "").startswith("p1:"):
+            return handle_policy_callback(update["callback_query"])
         return handle_briefing_callback(update["callback_query"])
     if update.get("message_reaction"):
         return handle_briefing_reaction(update["message_reaction"])

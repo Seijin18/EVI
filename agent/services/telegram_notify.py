@@ -106,6 +106,14 @@ def edit_reply_markup(chat_id: str | int, message_id: int, reply_markup: dict | 
     )
 
 
+def edit_message_text(chat_id: str | int, message_id: int, text: str) -> bool:
+    """Replace a message's text and drop its inline keyboard."""
+    return _call(
+        "editMessageText",
+        {"chat_id": str(chat_id), "message_id": int(message_id), "text": text[:4000]},
+    )
+
+
 def send_telegram_message(
     text: str,
     chat_id: str | int | None = None,

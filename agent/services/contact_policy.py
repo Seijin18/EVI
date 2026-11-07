@@ -20,8 +20,11 @@ a failed seed is soft-failed and retried at most once per 60 s.
 from __future__ import annotations
 
 import os
+import re
+import secrets
 import threading
 import time
+from dataclasses import dataclass, field
 from typing import Any, Dict, List
 
 from services.soft_fail import soft_fail
@@ -306,3 +309,298 @@ def merge_alias(lid: str, phone_jid: str) -> None:
             )
     except Exception as exc:  # noqa: BLE001
         soft_fail("contact_policy.merge_alias", exc)
+
+
+# --- Commands: target resolution and ✅/✖ confirmation (SCN-POL-04) -----------------
+# Deterministic, no LLM. A policy only changes after a ✅ tap from the user's chat on
+# a pending change created here; ids are single-use and expire.
+
+ACTIONS: Dict[str, Dict[str, Any]] = {
+    # action -> field changed, new value, confirmation question, past-tense result
+    "ingest_off": {"field": "ingest", "value": False, "ask": "Parar de ler", "done": "parei de ler"},
+    "ingest_on": {"field": "ingest", "value": True, "ask": "Voltar a ler", "done": "voltei a ler"},
+    "send_off": {"field": "send", "value": False, "ask": "Bloquear envio para", "done": "bloqueei o envio para"},
+    "send_on": {"field": "send", "value": True, "ask": "Liberar envio para", "done": "liberei o envio para"},
+    "group_on": {"field": "ingest", "value": True, "ask": "Liberar a leitura do grupo", "done": "liberei a leitura do grupo"},
+    "group_off": {"field": "ingest", "value": False, "ask": "Bloquear a leitura do grupo", "done": "bloqueei a leitura do grupo"},
+    "group_send_on": {"field": "send", "value": True, "ask": "Permitir envio para o grupo", "done": "permiti o envio para o grupo"},
+}
+_GROUP_ACTIONS = frozenset({"group_on", "group_off", "group_send_on"})
+CALLBACK_PREFIX = "p1:"
+_PENDING_TTL_S = 600.0
+_MAX_PENDING = 200
+_NUMBER_RE = re.compile(r"^\+?[\d\s().\-]+$")
+
+
+@dataclass
+class Resolution:
+    status: str  # "none" | "one" | "many"
+    candidates: List[Dict[str, Any]] = field(default_factory=list)  # {jid, label, kind}
+    query: str = ""
+
+
+@dataclass
+class PolicyReply:
+    """``text`` embeds third-party names: send/edit it as PLAIN text (never parse_mode)."""
+
+    text: str
+    keyboard: Dict[str, Any] | None = None
+
+
+@dataclass
+class PendingPolicyChange:
+    id: str
+    action: str
+    jid: str
+    label: str
+    kind: str
+    chat_id: str
+    expires: float
+
+
+@dataclass
+class ApplyResult:
+    status: str  # "applied" | "cancelled" | "expired" | "unknown" | "error"
+    text: str
+    pending: PendingPolicyChange | None = None
+
+
+_pending: Dict[str, PendingPolicyChange] = {}
+_choices: Dict[str, tuple[float, str, List[Dict[str, Any]]]] = {}  # chat -> (exp, action, candidates)
+
+
+def reset_pending() -> None:
+    """Drop confirmation and choice state (tests)."""
+    with _lock:
+        _pending.clear()
+        _choices.clear()
+
+
+def _pretty(jid: str) -> str:
+    from services.evolution_discovery import pretty_phone
+
+    return pretty_phone(jid)
+
+
+_UNSAFE_CHARS = re.compile(
+    "[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]"
+)
+
+
+def _safe_name(name: str) -> str:
+    """Contact/group names are third-party text: strip control and bidi characters,
+    collapse whitespace, clip to ~60 chars and wrap in «» so they cannot pass as part of
+    the EVI's own sentence."""
+    clean = re.sub(r"\s+", " ", _UNSAFE_CHARS.sub(" ", name or "")).strip()
+    if len(clean) > 60:
+        clean = clean[:59].rstrip() + "…"
+    return f"«{clean}»"
+
+
+def _display(c: Dict[str, Any]) -> str:
+    """Name + number. Only a real phone JID shows "+digits" (an ``@lid`` is not a phone);
+    a group shows its name and the last digits, never the bare JID."""
+    jid, label = c["jid"], (c.get("label") or "").strip()
+    digits = re.sub(r"\D", "", jid.split("@", 1)[0])
+    tail = f"…{digits[-4:]}" if digits else ""
+    if c.get("kind") == "group":
+        name = _safe_name(label) if label and label != jid else "grupo sem nome"
+        return f"{name} (grupo {tail})"
+    if jid.endswith("@s.whatsapp.net"):
+        ident = _pretty(jid) or f"id {tail}"
+    else:
+        ident = f"id {tail}" if tail else "id desconhecido"
+    named = label and label != jid and not re.fullmatch(r"[\d\s+\-().]+", label)
+    return f"{_safe_name(label)} ({ident})" if named else ident
+
+
+def _cand(jid: str, label: str) -> Dict[str, Any]:
+    j = _canon(jid)
+    return {"jid": j, "label": label or j, "kind": _kind(j)}
+
+
+def _dedupe(cands: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    out: Dict[str, Dict[str, Any]] = {}
+    for c in cands:
+        out.setdefault(c["jid"], c)
+    return list(out.values())
+
+
+def _number_jids(raw: str) -> List[str]:
+    """Phone JIDs for a typed number: DDI optional (BR default), 9th digit with/without."""
+    from services.contact_filesystem import _digits_only, phone_to_jid
+
+    digits = _digits_only(raw)
+    if len(digits) < 8:
+        return []
+    if len(digits) in (10, 11):  # DDD + number without country code
+        digits = "55" + digits
+    variants = [digits]
+    if digits.startswith("55") and len(digits) == 13 and digits[4] == "9":
+        variants.append(digits[:4] + digits[5:])
+    elif digits.startswith("55") and len(digits) == 12:
+        variants.append(digits[:4] + "9" + digits[4:])
+    return [j for j in (phone_to_jid(v) for v in variants) if j]
+
+
+def _groups_by_name(q: str) -> List[Dict[str, Any]]:
+    try:
+        from services.evolution_discovery import fetch_evolution_chats, name_query_matches
+
+        return [
+            _cand(c["jid"], c.get("label") or "")
+            for c in fetch_evolution_chats()
+            if (c.get("jid") or "").endswith(_GROUP) and name_query_matches(c.get("label") or "", q)
+        ]
+    except Exception as exc:  # noqa: BLE001
+        soft_fail("contact_policy.groups_by_name", exc)
+        return []
+
+
+def resolve_target(raw: str, kind_hint: str | None = None) -> Resolution:
+    """Resolve a typed target (name, number or group name) to 0/1/N candidates, in code.
+
+    ``kind_hint='group'`` looks only at groups (read-only metadata); otherwise people win
+    and groups are considered only when no person matches."""
+    q = (raw or "").strip()
+    if not q:
+        return Resolution("none", [], q)
+    cands: List[Dict[str, Any]] = []
+    if kind_hint != "group" and _NUMBER_RE.match(q):
+        jids = _number_jids(q)
+        if not jids:
+            return Resolution("none", [], q)
+        try:
+            from services.contact_filesystem import search_contacts
+
+            known = {
+                c["jid"]: c
+                for j in jids
+                for c in search_contacts(j.split("@", 1)[0], limit=10)
+            }
+        except Exception as exc:  # noqa: BLE001
+            soft_fail("contact_policy.resolve_number", exc)
+            known = {}
+        hits = [_cand(j, (known[j].get("label") or "")) for j in jids if j in known]
+        cands = _dedupe(hits) or [_cand(jids[0], "")]
+    else:
+        try:
+            from services.contact_filesystem import search_contacts
+
+            found = search_contacts(q, limit=10)
+        except Exception as exc:  # noqa: BLE001
+            soft_fail("contact_policy.resolve_name", exc)
+            found = []
+        found_c = _dedupe([_cand(c["jid"], c.get("label") or "") for c in found if c.get("jid")])
+        groups = [c for c in found_c if c["kind"] == "group"]
+        people = [c for c in found_c if c["kind"] != "group"]
+        if kind_hint == "group":
+            cands = _dedupe(groups + _groups_by_name(q))
+        else:
+            cands = people or _dedupe(groups + _groups_by_name(q))
+    if not cands:
+        return Resolution("none", [], q)
+    return Resolution("one" if len(cands) == 1 else "many", cands, q)
+
+
+def _prune(now: float) -> None:
+    """Caller holds _lock."""
+    for k in [k for k, p in _pending.items() if p.expires <= now]:
+        del _pending[k]
+    for k in [k for k, v in _choices.items() if v[0] <= now]:
+        del _choices[k]
+
+
+def start_confirmation(action: str, target: Dict[str, Any], chat_id: Any) -> PolicyReply:
+    """Store a pending change and return the confirmation text + ✅/✖ keyboard."""
+    if action not in ACTIONS:
+        raise ValueError(f"unknown policy action: {action}")
+    if chat_id is None or not str(chat_id).strip():
+        raise ValueError("start_confirmation requires a chat_id")
+    cand = _cand(target["jid"], target.get("label") or "")
+    now = time.monotonic()
+    pid = secrets.token_urlsafe(6)
+    with _lock:
+        _prune(now)
+        if len(_pending) >= _MAX_PENDING:
+            _pending.pop(next(iter(_pending)))
+        _pending[pid] = PendingPolicyChange(
+            pid, action, cand["jid"], cand["label"], cand["kind"], str(chat_id), now + _PENDING_TTL_S
+        )
+    text = f"{ACTIONS[action]['ask']} {_display(cand)}? Nada muda sem o ✅."
+    keyboard = {"inline_keyboard": [[
+        {"text": "✅", "callback_data": f"{CALLBACK_PREFIX}y:{pid}"},
+        {"text": "✖", "callback_data": f"{CALLBACK_PREFIX}n:{pid}"},
+    ]]}
+    return PolicyReply(text, keyboard)
+
+
+def begin_policy_change(action: str, raw_target: str, chat_id: Any) -> PolicyReply:
+    """Entry point for the text commands: resolve the target and answer.
+
+    0 results -> "não achei"; 1 -> confirmation (name + number, ✅/✖); N -> numbered list
+    (the next message "1".."N" is read by ``answer_choice``). Nothing is changed here."""
+    if action not in ACTIONS:
+        raise ValueError(f"unknown policy action: {action}")
+    res = resolve_target(raw_target, "group" if action in _GROUP_ACTIONS else None)
+    if res.status == "none":
+        return PolicyReply(f"Não achei {_safe_name(res.query)}. Confira o nome ou informe o número com DDD.")
+    if res.status == "one":
+        return start_confirmation(action, res.candidates[0], chat_id)
+    total = len(res.candidates)
+    cands = res.candidates[:9]
+    with _lock:
+        _prune(time.monotonic())
+        _choices[str(chat_id)] = (time.monotonic() + _PENDING_TTL_S, action, cands)
+    lines = [f"{i}. {_display(c)}" for i, c in enumerate(cands, 1)]
+    head = f"Achei mais de um para {_safe_name(res.query)}."
+    if total > len(cands):
+        head += f" Mostrando {len(cands)} de {total}; refine o nome se não estiver aqui."
+    return PolicyReply(f"{head} Responda com o número:\n" + "\n".join(lines))
+
+
+def answer_choice(chat_id: Any, text: str) -> PolicyReply | None:
+    """If a numbered list is pending for this chat and ``text`` is a number in range, go to
+    the confirmation; an out-of-range number re-asks; any other text drops the list (None)."""
+    key = str(chat_id)
+    m = re.fullmatch(r"\s*(\d{1,2})\s*[.!]?\s*", text or "")
+    with _lock:  # lookup, range check and pop are one unit (a new list may replace ours)
+        entry = _choices.get(key)
+        if entry is None or entry[0] <= time.monotonic():
+            _choices.pop(key, None)
+            return None
+        _, action, cands = entry
+        if not m:
+            del _choices[key]
+            return None
+        n = int(m.group(1))
+        if not 1 <= n <= len(cands):
+            return PolicyReply(f"Escolha um número de 1 a {len(cands)}.")
+        del _choices[key]
+    return start_confirmation(action, cands[n - 1], chat_id)
+
+
+def apply_confirmation(pid: str, accept: bool, chat_id: Any) -> ApplyResult:
+    """Consume a pending change exactly once. Only an accepted, unexpired id from the same
+    chat applies ``set_policy(by='telegram')``; ✖ discards; replay/unknown/expired never apply."""
+    if chat_id is None or not str(chat_id).strip():  # fail closed, nothing consumed
+        return ApplyResult("unknown", "Esse pedido não existe mais.")
+    now = time.monotonic()
+    with _lock:
+        p = _pending.get(pid)
+        if p is None:
+            return ApplyResult("unknown", "Esse pedido não existe mais.")
+        if str(chat_id) != p.chat_id:
+            return ApplyResult("unknown", "Esse pedido não existe mais.")
+        del _pending[pid]  # atomic consume: a second tap finds nothing
+        if p.expires <= now:
+            return ApplyResult("expired", "Expirou — peça de novo.", p)
+    if not accept:
+        return ApplyResult("cancelled", "Cancelado, nada mudou.", p)
+    spec = ACTIONS[p.action]
+    try:
+        set_policy(p.jid, by="telegram", label=p.label or None, **{spec["field"]: spec["value"]})
+    except Exception as exc:  # noqa: BLE001
+        soft_fail("contact_policy.apply_confirmation", exc)
+        return ApplyResult("error", "Não consegui salvar agora; nada mudou.", p)
+    return ApplyResult("applied", f"Feito: {spec['done']} {_display(_cand(p.jid, p.label))}.", p)
