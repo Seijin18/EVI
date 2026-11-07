@@ -359,3 +359,11 @@ def test_merge_alias_moves_lid_row_to_phone_most_restrictive_wins(fdb):
 def test_merge_alias_never_raises(fdb):
     fdb.fail = True
     cp.merge_alias(LID, PHONE)
+
+
+def test_kind_delegates_to_jid_kind():
+    from services import contact_policy as cp
+
+    assert cp._kind("1@g.us") == "group"
+    for j in ("1@s.whatsapp.net", "1@lid", "x@newsletter", ""):
+        assert cp._kind(j) == "direct"

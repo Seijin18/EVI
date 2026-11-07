@@ -1,6 +1,6 @@
 ## 1. Identidade do telefone
 
-- [ ] 1.1 `phone_identity.normalize_phone` e `jid_kind` (BR 9º dígito, DDI, tronco, validação, DDDs/DDIs); `contact_policy` passa a usar `jid_kind`/`normalize_phone` no lugar de `_kind`/`_number_jids`
+- [x] 1.1 `phone_identity.normalize_phone` e `jid_kind` (BR 9º dígito, DDI, tronco, validação, DDDs/DDIs); `contact_policy` passa a usar `jid_kind`/`normalize_phone` no lugar de `_kind`/`_number_jids`
   - SCN-CID-01, SCN-CID-02
   - Files: `agent/services/phone_identity.py`, `agent/services/contact_policy.py`, `tests/unit/test_phone_identity.py`, `tests/unit/test_contact_policy.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_phone_identity.py tests/unit/test_contact_policy.py tests/unit/test_policy_commands.py -q`

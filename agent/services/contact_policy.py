@@ -27,6 +27,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List
 
+from services.phone_identity import jid_kind, normalize_phone, variants
 from services.soft_fail import soft_fail
 
 _TTL_S = 60.0
@@ -55,7 +56,7 @@ def reset_cache() -> None:
 
 
 def _kind(jid: str) -> str:
-    return "group" if (jid or "").endswith(_GROUP) else "direct"
+    return "group" if jid_kind(jid) == "group" else "direct"
 
 
 def _canon(jid: str) -> str:
@@ -431,23 +432,6 @@ def _dedupe(cands: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return list(out.values())
 
 
-def _number_jids(raw: str) -> List[str]:
-    """Phone JIDs for a typed number: DDI optional (BR default), 9th digit with/without."""
-    from services.contact_filesystem import _digits_only, phone_to_jid
-
-    digits = _digits_only(raw)
-    if len(digits) < 8:
-        return []
-    if len(digits) in (10, 11):  # DDD + number without country code
-        digits = "55" + digits
-    variants = [digits]
-    if digits.startswith("55") and len(digits) == 13 and digits[4] == "9":
-        variants.append(digits[:4] + digits[5:])
-    elif digits.startswith("55") and len(digits) == 12:
-        variants.append(digits[:4] + "9" + digits[4:])
-    return [j for j in (phone_to_jid(v) for v in variants) if j]
-
-
 def _groups_by_name(q: str) -> List[Dict[str, Any]]:
     try:
         from services.evolution_discovery import fetch_evolution_chats, name_query_matches
@@ -481,7 +465,8 @@ def resolve_target(raw: str, kind_hint: str | None = None) -> Resolution:
         return Resolution("none", [], q)
     cands: List[Dict[str, Any]] = []
     if kind_hint != "group" and _NUMBER_RE.match(q):
-        jids = _number_jids(q)
+        info = normalize_phone(q)
+        jids = variants(info.e164) if info.valid else []
         if not jids:
             return Resolution("none", [], q)
         try:
