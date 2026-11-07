@@ -94,3 +94,24 @@ E-mail; escopo "só arquivos"; envio direto; tela; limpeza automática do Neo4j.
 ## RAM
 
 Sem container novo. Tabela pequena (dezenas de linhas) + cache em memória.
+
+## Sincronização com o código (2026-11-07)
+
+Conferido contra o código atual antes de implementar; as decisões acima valem, com estas correções:
+
+- `send_whatsapp_text` (`evolution_client.py:19`) devolve `SendResult` (não `ToolResult`) e **tem vários
+  chamadores** além do chat de controle (`whatsapp_control`, `heartbeat`, `slow_ack`,
+  `commitment_capture_notify`, `contact_learn_cron`, `commitment_review/deliver`). A guarda devolve
+  `SendResult` de falha com `reason=policy_send_blocked`; o JID de controle passa sempre, e a task 1.3
+  confere que nenhum chamador existente envia a destino que passe a ser bloqueado.
+- Portão de ingestão entra em `agent/main.py` antes do tratamento de áudio/`ingest_raw` (~l. 592) e do
+  `track_conversation` (~l. 603), logo após o parse (`parse_evolution_webhook`, ~l. 500).
+- `setup-evolution.sh` hoje só põe `groupsIgnore=false` com whitelist (l. 27–31, usado em 83 e 110) e a
+  spec `messaging-whatsapp` descreve esse comportamento condicional: o delta já o modifica.
+- Vereditos dos juízes são colunas de `wa_conversation_state` (`judge_in_id`, `judge_needs_reply`,
+  `judge_at`): o purge faz `DELETE` da linha do JID (e aliases), não de tabela própria.
+- Diretório do contato: `contact_filesystem.contact_dir(jid)` (`$EVI_CONTACT_MEMORY_DIR/contacts/<jid
+  canônico sanitizado>`); o purge usa essa função, não um caminho montado à mão.
+- Callbacks: hoje todo `callback_query` vai para `handle_briefing_callback`; a task 2.1 adiciona o ramo
+  `p1:` no despacho de `process_telegram_update` antes dele.
+- Linhas citadas de `evolution_discovery` mudaram (260/266/346).
