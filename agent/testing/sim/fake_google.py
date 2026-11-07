@@ -22,7 +22,9 @@ America/Sao_Paulo); a date-only string makes an all-day event.
 
 ``state()`` returns the same lists (live, minus trashed mail) plus tracking:
 ``created`` {"calendar": [...], "tasks": [...]} for items inserted via the API,
-``trashed`` / ``deleted`` (same ids: the scripts' "delete" is Gmail trash).
+``trashed`` / ``deleted`` (same ids: the scripts' "delete" is Gmail trash);
+``updated_events`` (PATCHed events, with the request) and ``deleted_events`` (ids
+removed through the Calendar DELETE).
 
 Gmail ``q`` subset: ``category:X`` (label CATEGORY_X), ``label:X``, ``in:inbox``,
 ``is:unread|read``, ``from:``, ``subject:``, ``newer_than:Nd|Nh|Nm``,
@@ -56,6 +58,8 @@ ENDPOINTS = [
     ("GET", "/calendar/v3/users/me/calendarList"),
     ("GET", "/calendar/v3/calendars/{calId}/events"),
     ("POST", "/calendar/v3/calendars/{calId}/events"),
+    ("PATCH", "/calendar/v3/calendars/{calId}/events/{eventId}"),
+    ("DELETE", "/calendar/v3/calendars/{calId}/events/{eventId}"),
     ("GET", "/tasks/v1/lists/{listId}/tasks"),
     ("POST", "/tasks/v1/lists/{listId}/tasks"),
     ("PATCH", "/tasks/v1/lists/{listId}/tasks/{id}"),
@@ -105,6 +109,8 @@ class FakeGoogle:
         self._contacts: list[dict] = []
         self._created: dict[str, list[dict]] = {"calendar": [], "tasks": []}
         self._trashed: list[str] = []
+        self._updated: list[dict] = []
+        self._deleted_events: list[str] = []
         self._seq = {"evt": 0, "task": 0, "msg": 0}
 
     def _next(self, kind: str) -> str:
@@ -139,6 +145,8 @@ class FakeGoogle:
                 "created": self._created,
                 "trashed": self._trashed,
                 "deleted": list(self._trashed),
+                "updated_events": self._updated,
+                "deleted_events": self._deleted_events,
                 "timezone": str(tz),
             }
         )
@@ -263,6 +271,14 @@ class FakeGoogle:
             if method == "POST":
                 return self._events_insert(body)
             return None
+        m = re.fullmatch(r"/calendar/v3/calendars/([^/]+)/events/([^/]+)", p)
+        if m and method in ("PATCH", "DELETE"):
+            cal = self._resolve_calendar(unquote(m.group(1)))
+            if cal is None:
+                return _gerr(404, "Not Found")
+            if method == "PATCH":
+                return self._events_patch(unquote(m.group(2)), body)
+            return self._events_delete(unquote(m.group(2)))
         m = re.fullmatch(r"/tasks/v1/lists/([^/]+)/tasks", p)
         if m:
             if method == "GET":
@@ -347,6 +363,45 @@ class FakeGoogle:
         self._events.append(ev)
         self._created["calendar"].append(self._event_view(ev) | {"request": body})
         return _json(200, copy.deepcopy(ev))
+
+    def _events_patch(self, event_id: str, body: dict) -> Response:
+        ev = next((e for e in self._events if e["id"] == event_id), None)
+        if ev is None:
+            return _gerr(404, "Not Found")
+        try:
+            if "summary" in body:
+                ev["summary"] = body["summary"] or ""
+            if "description" in body:
+                if body["description"]:
+                    ev["description"] = body["description"]
+                else:
+                    ev.pop("description", None)
+            tz = _tz()
+            for key in ("start", "end"):
+                if key not in body:
+                    continue
+                side = body[key]
+                src_tz = side.get("timeZone")
+                zone = ZoneInfo(src_tz) if src_tz else tz
+                if side.get("date"):
+                    ev[key] = {"date": side["date"]}
+                else:
+                    ev[key] = {
+                        "dateTime": _parse_dt(side["dateTime"], zone).isoformat(),
+                        "timeZone": src_tz or str(tz),
+                    }
+        except (KeyError, ValueError):
+            return _gerr(400, "Invalid start/end")
+        self._updated.append(self._event_view(ev) | {"request": body})
+        return _json(200, copy.deepcopy(ev))
+
+    def _events_delete(self, event_id: str) -> Response:
+        ev = next((e for e in self._events if e["id"] == event_id), None)
+        if ev is None:
+            return _gerr(404, "Not Found")
+        self._events.remove(ev)
+        self._deleted_events.append(event_id)
+        return 204, b"", {}
 
     # --------------------------------------------------------------- tasks
     def _tasks_list(self, q: dict) -> Response:

@@ -1,6 +1,6 @@
 ## 1. Grade
 
-- [ ] 1.1 `study_csv.parse` (delimitador, datas, tipos, erros por linha, chave estável) + `/grade modelo` (novo `sendDocument` em `telegram_notify`)
+- [x] 1.1 `study_csv.parse` (delimitador, datas, tipos, erros por linha, chave estável) + `/grade modelo` (novo `sendDocument` em `telegram_notify`)
   - SCN-STUDY-01
   - Files: `agent/services/study_csv.py`, `agent/services/telegram_notify.py`, `tests/unit/test_study_csv.py`, `tests/fixtures/study/grade_exemplo.csv`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_study_csv.py -q`
@@ -10,7 +10,7 @@
   - Files: `agent/db.py`, `agent/services/study.py`, `tests/unit/test_study.py`, `tests/unit/test_db.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_study.py tests/unit/test_db.py -q`
 
-- [ ] 1.3 Scripts Windmill `update_event` e `delete_event` + operações no integration + fakes da simulação
+- [x] 1.3 Scripts Windmill `update_event` e `delete_event` + operações no integration + fakes da simulação
   - SCN-STUDY-02
   - Files: `windmill/f/integrations/update_event.py`, `windmill/f/integrations/delete_event.py`, `agent/integrations/windmill.py`, `agent/testing/sim/fake_google.py`, `tests/unit/test_sim_fake_windmill.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_sim_fake_windmill.py -q` e `./scripts/evi-test calendar`

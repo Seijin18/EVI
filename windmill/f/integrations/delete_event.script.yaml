@@ -1,0 +1,27 @@
+summary: ''
+description: ''
+lock: '!inline f/integrations/delete_event.script.lock'
+kind: script
+schema:
+  $schema: https://json-schema.org/draft/2020-12/schema
+  type: object
+  properties:
+    calendar_id:
+      type: string
+      description: Full Google calendar id (…@group.calendar.google.com) or primary
+      default: null
+      originalType: string
+    event_id:
+      type: string
+      description: Google Calendar event id
+      default: null
+      originalType: string
+    gcal:
+      type: string
+      description: Windmill resource path for Google Calendar OAuth (e.g.
+        u/you/well_educated_gcal)
+      default: gcal
+      originalType: string
+  required:
+    - calendar_id
+    - event_id

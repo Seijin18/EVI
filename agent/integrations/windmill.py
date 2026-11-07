@@ -10,6 +10,10 @@ import requests
 
 _RETRYABLE_STATUS = frozenset({401, 422})
 
+# Scripts added after the first Windmill deploy: a 404 on their webhook means the
+# user has not synced them yet (scripts/wmill-sync.sh), not a transient failure.
+_DEPLOY_REQUIRED = frozenset({"update_event", "delete_event"})
+
 _OPERATION_MAP: dict[str, tuple[str, str]] = {
     "schedule_event": (
         "WINDMILL_WEBHOOK_CALENDAR",
@@ -18,6 +22,14 @@ _OPERATION_MAP: dict[str, tuple[str, str]] = {
     "list_events": (
         "WINDMILL_WEBHOOK_LIST_EVENTS",
         "http://windmill-server:8000/api/w/evi/jobs/run/p/f/integrations/list_events",
+    ),
+    "update_event": (
+        "WINDMILL_WEBHOOK_UPDATE_EVENT",
+        "http://windmill-server:8000/api/w/evi/jobs/run/p/f/integrations/update_event",
+    ),
+    "delete_event": (
+        "WINDMILL_WEBHOOK_DELETE_EVENT",
+        "http://windmill-server:8000/api/w/evi/jobs/run/p/f/integrations/delete_event",
     ),
     "create_task": (
         "WINDMILL_WEBHOOK_TASKS",
@@ -127,10 +139,20 @@ class WindmillClient:
         if operation not in _OPERATION_MAP:
             return f"Unknown Windmill operation: {operation}"
         env_var, default_url = _OPERATION_MAP[operation]
-        return _windmill_post(
+        out = _windmill_post(
             env_var,
             payload,
             default_url,
             timeout=timeout,
             wait_result=wait_result,
         )
+        if (
+            operation in _DEPLOY_REQUIRED
+            and out.startswith("Windmill request failed")
+            and "404" in out.split("\n", 1)[0][:200]
+        ):
+            return (
+                f"Windmill request failed: script não implantado ({operation}): "
+                "rode scripts/wmill-sync.sh"
+            )
+        return out

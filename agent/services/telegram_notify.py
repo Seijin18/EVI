@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import urllib.request
+import uuid
 
 from services.send_result import (
     EMPTY_TEXT,
@@ -163,6 +164,49 @@ def send_telegram_message(
             token, target, html_to_plain(text) if parse_mode == "HTML" else text, None, reply_markup
         )
     return result
+
+
+def send_document(
+    chat_id: str | int,
+    filename: str,
+    content: bytes,
+    caption: str | None = None,
+) -> SendResult:
+    """Send ``content`` as a file (Bot API sendDocument, multipart). Never raises.
+
+    The file name and bytes are never logged. Same token/retry handling as the text sends.
+    """
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    if not token or chat_id in (None, ""):
+        return SendResult.fail(NOT_CONFIGURED, detail="missing TELEGRAM_BOT_TOKEN/chat_id")
+    boundary = "evi" + uuid.uuid4().hex
+    safe_name = re.sub(r'[^A-Za-z0-9._-]+', "_", filename or "arquivo")[:80] or "arquivo"
+    parts: list[bytes] = []
+
+    def field(name: str, value: str) -> None:
+        parts.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode("utf-8")
+        )
+
+    field("chat_id", str(chat_id))
+    if caption:
+        field("caption", caption[:1000])
+    parts.append(
+        (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="document"; '
+            f'filename="{safe_name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
+        ).encode("utf-8")
+        + bytes(content)
+        + b"\r\n"
+    )
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    req = urllib.request.Request(
+        f"{telegram_api_base()}/bot{token}/sendDocument",
+        data=b"".join(parts),
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    return post_with_retry(req, timeout=30, context="telegram_notify.send_document")
 
 
 def _markup_rejected(result: SendResult) -> bool:

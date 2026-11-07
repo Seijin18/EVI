@@ -275,3 +275,136 @@ def test_search_emails_lists_without_trashing(wm, google):
     assert out["status"] == "ok" and out["count"] == len(out["messages"]) >= 1
     assert all({"id", "subject", "from"} <= set(m) for m in out["messages"])
     assert google.state()["trashed"] == []
+
+
+# ---------------------------------------------------------- update/delete event
+CAL = "evi@group.calendar.google.com"
+EVENT_SEED = {
+    "calendars": [{"id": CAL, "summary": "EVI"}],
+    "calendar": [
+        {
+            "id": "e1",
+            "summary": "Estudo",
+            "start": "2099-05-01T10:00:00",
+            "end": "2099-05-01T11:00:00",
+            "description": "cap 1",
+        }
+    ],
+}
+
+
+@pytest.fixture
+def evt():
+    g = FakeGoogle()
+    g.seed(EVENT_SEED)
+    return g, FakeWindmill(g, scripts_dir=str(SCRIPTS), timeout_sleep_sec=0.01)
+
+
+def test_update_event_changes_only_given_fields(evt):
+    g, w = evt
+    status, raw = run(w, "update_event", {"gcal": "$res:gcal", "calendar_id": CAL, "event_id": "e1", "title": "Estudo cap 2"})
+    assert status == 200, raw
+    out = json.loads(raw)
+    assert out["ok"] is True and out["event_id"] == "e1" and out["html_link"]
+    ev = g.state()["calendar"][0]
+    assert ev["summary"] == "Estudo cap 2"
+    assert ev["description"] == "cap 1"
+    assert ev["start"].startswith("2099-05-01T10:00:00") and ev["end"].startswith("2099-05-01T11:00:00")
+
+
+def test_update_event_moves_time_keeping_title(evt):
+    g, w = evt
+    run(w, "update_event", {"gcal": "$res:gcal", "calendar_id": CAL, "event_id": "e1",
+                            "start_time": "2099-05-02T14:00:00", "end_time": "2099-05-02T15:30:00"})
+    ev = g.state()["calendar"][0]
+    assert ev["summary"] == "Estudo"
+    assert ev["start"].startswith("2099-05-02T14:00:00") and ev["end"].startswith("2099-05-02T15:30:00")
+
+
+def test_update_event_full_calendar_id_skips_calendar_list(evt):
+    g, w = evt
+    seen = []
+    orig = g.handle
+    g.handle = lambda m, u, *a, **k: (seen.append((m, u)), orig(m, u, *a, **k))[1]
+    run(w, "update_event", {"gcal": "$res:gcal", "calendar_id": CAL, "event_id": "e1", "title": "X"})
+    assert seen and all("calendarList" not in u for _, u in seen)
+    assert seen[0][0] == "PATCH"
+
+
+def test_update_event_missing_event_is_handled_404(evt):
+    _, w = evt
+    status, raw = run(w, "update_event", {"gcal": "$res:gcal", "calendar_id": CAL, "event_id": "nope", "title": "X"})
+    assert status == 200
+    out = json.loads(raw)
+    assert out["ok"] is False and out["http_status"] == 404 and "not found" in out["message"].lower()
+
+
+def test_update_event_without_fields_is_error(evt):
+    _, w = evt
+    out = json.loads(run(w, "update_event", {"gcal": "$res:gcal", "calendar_id": CAL, "event_id": "e1"})[1])
+    assert out["ok"] is False
+
+
+def test_update_event_oauth_expired_reports_401(evt):
+    _, w = evt
+    w.set_faults({"update_event": "oauth_expired"})
+    out = json.loads(run(w, "update_event", {"gcal": "$res:gcal", "calendar_id": CAL, "event_id": "e1", "title": "X"})[1])
+    assert out["ok"] is False and out["http_status"] == 401
+
+
+def test_delete_event_removes_and_is_idempotent(evt):
+    g, w = evt
+    payload = {"gcal": "$res:gcal", "calendar_id": CAL, "event_id": "e1"}
+    first = json.loads(run(w, "delete_event", payload)[1])
+    assert first["ok"] is True and first["already_deleted"] is False
+    assert g.state()["calendar"] == [] and g.state()["deleted_events"] == ["e1"]
+    second = json.loads(run(w, "delete_event", payload)[1])
+    assert second["ok"] is True and second["already_deleted"] is True
+
+
+def test_delete_event_unknown_calendar_is_idempotent(evt):
+    _, w = evt
+    out = json.loads(run(w, "delete_event", {"gcal": "$res:gcal", "calendar_id": "x@group.calendar.google.com", "event_id": "e1"})[1])
+    # unknown calendar: Google answers 404 too -> treated as already gone
+    assert out["ok"] is True and out["already_deleted"] is True
+
+
+def test_fake_google_reset_clears_event_tracking(evt):
+    g, w = evt
+    run(w, "delete_event", {"gcal": "$res:gcal", "calendar_id": CAL, "event_id": "e1"})
+    g.reset()
+    st = g.state()
+    assert st["deleted_events"] == [] and st["updated_events"] == []
+
+
+def test_operation_map_has_update_and_delete():
+    from integrations.windmill import _OPERATION_MAP
+
+    assert _OPERATION_MAP["update_event"][0] == "WINDMILL_WEBHOOK_UPDATE_EVENT"
+    assert _OPERATION_MAP["delete_event"][0] == "WINDMILL_WEBHOOK_DELETE_EVENT"
+    assert _OPERATION_MAP["update_event"][1].endswith("/f/integrations/update_event")
+    assert _OPERATION_MAP["delete_event"][1].endswith("/f/integrations/delete_event")
+    assert _OPERATION_MAP["schedule_event"][0] == "WINDMILL_WEBHOOK_CALENDAR"
+
+
+@pytest.mark.parametrize("op", ["update_event", "delete_event"])
+def test_undeployed_script_gives_clear_error(op, tmp_path):
+    from integrations.windmill import WindmillClient
+
+    w = FakeWindmill(FakeGoogle(), scripts_dir=str(tmp_path))  # no scripts deployed
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        import json as _json
+        import requests
+
+        path = url.split("windmill-server:8000", 1)[1]
+        status, body, _h = w.handle("POST", path, {}, _json.dumps(json).encode())
+        r = requests.Response()
+        r.status_code, r._content, r.url = status, body, url
+        return r
+
+    with mock.patch("integrations.windmill.requests.post", fake_post), mock.patch.dict(
+        "os.environ", {"EVI_WINDMILL_RETRY_ATTEMPTS": "1"}
+    ):
+        out = WindmillClient().post(op, {"calendar_id": CAL, "event_id": "e1"})
+    assert "script não implantado" in out and "scripts/wmill-sync.sh" in out

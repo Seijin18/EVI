@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 import pytest
+from unittest.mock import patch
 
 _agent = Path(__file__).resolve().parents[2] / "agent"
 sys.path.insert(0, str(_agent))
@@ -193,3 +194,34 @@ def test_help_flags_on_shows_optional_items(no_llm, monkeypatch):
     for frag in ("esperando minha resposta", "Me lembra às 18h", "Confirma 2", "Pode mandar áudio"):
         assert frag in out
     assert len(out.splitlines()) <= 12
+
+
+def test_grade_modelo_sends_document_without_llm():
+    from services import contact_policy, study_csv
+    from services.chat_commands import try_chat_command, try_policy_command
+
+    assert try_chat_command("/grade modelo", session_id="t") is None  # handled in the owner-only path
+    with patch("services.telegram_notify.send_document", return_value=True) as send:
+        out = try_policy_command("/grade modelo", 7)
+    assert isinstance(out, contact_policy.PolicyReply)
+    assert send.call_args.args[0] == 7 and send.call_args.args[1] == "grade_exemplo.csv"
+    assert send.call_args.args[2].decode() == study_csv.modelo_csv()
+    assert "Enviei o modelo" in out.text
+
+
+def test_grade_modelo_falls_back_to_text_when_upload_fails():
+    from services import study_csv
+    from services.chat_commands import try_policy_command
+
+    with patch("services.telegram_notify.send_document", return_value=False):
+        out = try_policy_command("/grade@evi_bot modelo", 7)
+    assert study_csv.modelo_csv() in out.text and "Não consegui enviar" in out.text
+
+
+def test_grade_modelo_not_matched_in_other_text():
+    from services.chat_commands import try_policy_command
+
+    with patch("services.telegram_notify.send_document") as send:
+        try_policy_command("a grade modelo está pronta", 7)
+        try_policy_command("/grade", 7)
+    send.assert_not_called()

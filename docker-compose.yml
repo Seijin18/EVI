@@ -149,6 +149,8 @@ services:
       - TZ=${EVI_TIMEZONE:-America/Sao_Paulo}
       - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (scripts/evi-rotate-secrets)}@postgres:5432/${POSTGRES_DB}
       - WINDMILL_WEBHOOK_CALENDAR=${WINDMILL_WEBHOOK_CALENDAR}
+      - WINDMILL_WEBHOOK_UPDATE_EVENT=${WINDMILL_WEBHOOK_UPDATE_EVENT:-http://windmill-server:8000/api/w/evi/jobs/run/p/f/integrations/update_event}
+      - WINDMILL_WEBHOOK_DELETE_EVENT=${WINDMILL_WEBHOOK_DELETE_EVENT:-http://windmill-server:8000/api/w/evi/jobs/run/p/f/integrations/delete_event}
       - WINDMILL_WEBHOOK_TASKS=${WINDMILL_WEBHOOK_TASKS}
       - WINDMILL_WEBHOOK_COMPLETE_TASK=${WINDMILL_WEBHOOK_COMPLETE_TASK:-http://windmill-server:8000/api/w/evi/jobs/run/p/f/integrations/complete_task}
       - WINDMILL_WEBHOOK_LIST_TASKS=${WINDMILL_WEBHOOK_LIST_TASKS:-http://windmill-server:8000/api/w/evi/jobs/run/p/f/integrations/list_tasks}

@@ -218,6 +218,27 @@ def _privacy_text() -> str:
     return "\n".join(out)
 
 
+_GRADE_MODEL = re.compile(r"^/grade(?:@\w+)? modelo$")
+
+
+def _grade_model_reply(chat_id: object):
+    """``/grade modelo``: the example schedule CSV as a document; if the upload fails, as a
+    code block in the text. No LLM. (Reached only through the owner/not-forwarded guard.)"""
+    from services import contact_policy, study_csv
+    from services.telegram_notify import send_document
+
+    content = study_csv.modelo_csv()
+    sent = send_document(
+        chat_id, "grade_exemplo.csv", content.encode("utf-8"),
+        caption="Modelo de grade. Preencha e me envie o .csv.",
+    )
+    if sent:
+        return contact_policy.PolicyReply("Enviei o modelo (grade_exemplo.csv). Preencha e me mande o arquivo.")
+    return contact_policy.PolicyReply(
+        "Não consegui enviar o arquivo. Copie o modelo abaixo para um .csv:\n\n" + content
+    )
+
+
 def try_policy_command(text: str, chat_id: object):
     """Policy reply (``PolicyReply``: send as PLAIN text) or None to continue normally.
 
@@ -234,6 +255,8 @@ def try_policy_command(text: str, chat_id: object):
 
     if _DUP_CMD.match(" ".join(fold(raw).split()).rstrip(".!")):
         return contact_policy.duplicates_list(chat_id)
+    if _GRADE_MODEL.match(" ".join(raw.lower().split())):
+        return _grade_model_reply(chat_id)
     first = raw.lower().split()[:1]
     if first and (first[0] == "/privacidade" or first[0].startswith("/privacidade@")):
         return contact_policy.PolicyReply(_privacy_text())
