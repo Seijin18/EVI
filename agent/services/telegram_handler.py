@@ -351,7 +351,8 @@ def handle_study_callback(cq: Dict[str, Any]) -> Dict[str, Any]:
         acked.append(True)
 
     try:
-        answer = study.handle_callback(str(cq.get("data") or ""), chat_id, ack=ack)
+        reply = study.handle_callback_reply(str(cq.get("data") or ""), chat_id, ack=ack)
+        answer = reply.text
     except Exception as exc:
         from services.soft_fail import soft_fail
 
@@ -360,7 +361,11 @@ def handle_study_callback(cq: Dict[str, Any]) -> Dict[str, Any]:
         return {"ok": True, "callback": "error"}
     if not acked:
         tn.answer_callback(cq_id, answer[:190])
-    if message_id is not None:
+    if reply.keyboard:  # a pick: the new confirmation comes as its own message
+        if message_id is not None:
+            tn.edit_message_text(chat_id, message_id, "Opção escolhida.")
+        send_telegram_message(answer, chat_id=chat_id, reply_markup=reply.keyboard)
+    elif message_id is not None:
         tn.edit_message_text(chat_id, message_id, answer)
     return {"ok": True, "callback": "study", "answer": answer}
 
@@ -406,6 +411,54 @@ def _study_csv_turn(message: Dict[str, Any], doc: Dict[str, Any]) -> Dict[str, A
 
         soft_fail("telegram_handler.study_csv", exc)
         return send([study.Reply("Não consegui importar a grade agora. Nada foi publicado.")])
+
+
+def _study_material_turn(message: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
+    """Owner's document/photo (not forwarded, chat AND sender allowed) -> proposal to store it
+    as study material, confirmed with buttons. No LLM; nothing is written before the ✅."""
+    from services import study
+
+    chat_id = (message.get("chat") or {}).get("id")
+    from_id = (message.get("from") or {}).get("id")
+    forwarded = any(
+        message.get(k) for k in ("forward_origin", "forward_from", "forward_from_chat", "forward_date")
+    )
+    if forwarded or chat_id is None or from_id is None or not (
+            _chat_allowed(chat_id) and _chat_allowed(from_id)):
+        return {"ok": True, "skipped": "not owner"}
+    info = {**info, "caption": message.get("caption") or ""}
+    refused = study.material_admission(chat_id, message.get("media_group_id"))
+    if refused is not None:  # throttled before any download; "" = already warned (album)
+        sent = bool(refused) and bool(send_telegram_message(refused, chat_id=chat_id))
+        return {"ok": True, "study_material": False, "throttled": True, "telegram_sent": sent}
+    try:
+        replies = study.receive_material(info, chat_id)
+    except Exception as exc:
+        from services.soft_fail import soft_fail
+
+        soft_fail("telegram_handler.study_material", exc)
+        replies = [study.Reply("Não consegui processar o arquivo agora. Nada foi guardado.")]
+    sent = False
+    for r in replies:
+        sent = bool(send_telegram_message(r.text, chat_id=chat_id, reply_markup=r.keyboard)) or sent
+    return {"ok": True, "study_material": True, "telegram_sent": sent,
+            "response": "\n\n".join(r.text for r in replies)}
+
+
+def _study_file_info(message: Dict[str, Any]) -> Dict[str, Any] | None:
+    """document or photo (largest size) -> {file_id, name, size}. media_group_id is ignored on
+    purpose: every file of an album is handled alone (one confirmation per file)."""
+    doc = message.get("document")
+    if isinstance(doc, dict) and doc.get("file_id"):
+        return {"file_id": doc["file_id"], "name": doc.get("file_name") or "arquivo",
+                "size": doc.get("file_size")}
+    photos = message.get("photo")
+    if isinstance(photos, list) and photos:
+        good = [p for p in photos if isinstance(p, dict) and p.get("file_id")]
+        if good:
+            best = max(good, key=lambda p: (p.get("width") or 0) * (p.get("height") or 0))
+            return {"file_id": best["file_id"], "name": "foto.jpg", "size": best.get("file_size")}
+    return None
 
 
 _REACTION_FEEDBACK = {"👍": "up", "👎": "down"}
@@ -715,6 +768,9 @@ def process_telegram_update(
 
             if study.is_csv_document(doc):
                 return _study_csv_turn(message, doc)
+        info = _study_file_info(message)
+        if info:
+            return _study_material_turn(message, info)
         return {"ok": True, "skipped": "no text"}
 
     text = message["text"]

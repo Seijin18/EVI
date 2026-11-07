@@ -24,7 +24,9 @@ from typing import Any
 
 from services import study_csv
 
-_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f  ]+")
+_CTRL = re.compile(  # control + line separators + bidi/zero-width (spoofing) characters
+    "[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]+"
+)
 _CLASH_KINDS = ("aula", "prova")
 NAME_MAX = 60
 
@@ -255,11 +257,14 @@ def store_pending(p: Pending, db_mod=None) -> str:
     return p.id
 
 
-def consume_pending(pending_id: str, chat_id: str, db_mod=None) -> dict | None:
-    """Single use: returns ``{"kind", "payload"}`` once, else None."""
+def consume_pending(pending_id: str, chat_id: str, db_mod=None, accept=None) -> dict | None:
+    """Single use: returns ``{"kind", "payload"}`` once, else None. ``accept``: ``"kind:step"``
+    specs; a pending outside them is left untouched (see ``db.consume_study_pending``)."""
     if db_mod is None:
         import db as db_mod
-    return db_mod.consume_study_pending(pending_id, chat_id)
+    if accept is None:
+        return db_mod.consume_study_pending(pending_id, chat_id)
+    return db_mod.consume_study_pending(pending_id, chat_id, accept)
 
 
 # --- Telegram flow: import -> report -> publish -> reminders (task 1.4) ----------------
@@ -279,7 +284,10 @@ _NO_CAL = (
     "(Google Calendar → agenda → Integrar agenda → ID, …@group.calendar.google.com) "
     "e reinicie. A grade segue salva como rascunho: reenvie o .csv depois."
 )
-_GONE = "Essa confirmação expirou ou já foi usada. Se precisar, reenvie o .csv."
+_GONE = (
+    "Botão inválido: essa confirmação expirou, já foi usada ou não aceita esse botão. "
+    "Se precisar, reenvie o .csv."
+)
 _KIND_LABEL = {"aula": "", "prova": "Prova", "entrega": "Entrega", "seminario": "Seminário"}
 
 
@@ -694,23 +702,447 @@ def remove(payload: dict, db_mod=None, integration=None, ack=None) -> str:
     return msg
 
 
-def handle_callback(data: str, chat_id, db_mod=None, integration=None, ack=None) -> str:
-    """``s1:y|n:<id>`` -> result text. The id is consumed atomically (single use).
-    ``ack(text)`` is called (once) just before slow work starts, so the tap gets an answer."""
+def handle_callback(data: str, chat_id, db_mod=None, integration=None, ack=None,
+                    fetch=None, root=None) -> str:
+    """Text-only wrapper of ``handle_callback_reply``."""
+    return handle_callback_reply(data, chat_id, db_mod, integration, ack, fetch, root).text
+
+
+_PICK = re.compile(r"p[0-4]")
+
+
+def handle_callback_reply(data: str, chat_id, db_mod=None, integration=None, ack=None,
+                          fetch=None, root=None) -> Reply:
+    """``s1:y|n|p<i>:<id>`` -> Reply. The id is consumed atomically (single use).
+    ``ack(text)`` is called (once) just before slow work starts, so the tap gets an answer.
+    ``p<i>`` (pick option i of a material question) answers with a NEW confirmation."""
     parts = str(data or "").split(":")
-    if len(parts) != 3 or parts[0] != "s1" or parts[1] not in ("y", "n") or not parts[2]:
-        return "Botão inválido."
-    got = consume_pending(parts[2], str(chat_id), _db(db_mod))
+    if (len(parts) != 3 or parts[0] != "s1" or not parts[2]
+            or not (parts[1] in ("y", "n") or _PICK.fullmatch(parts[1]))):
+        return Reply("Botão inválido.")
+    action = parts[1]
+    # which kind/step each button may consume: a wrong button must not burn the pending
+    if action == "y":
+        accept = ["study_publish:", "study_remove:", "study_material:confirm"]
+    elif action == "n":
+        accept = ["study_publish:", "study_remove:", "study_material:confirm", "study_material:pick"]
+    else:
+        accept = ["study_material:pick"]
+    got = consume_pending(parts[2], str(chat_id), _db(db_mod), accept)
     if got is None:
-        return _GONE
+        return Reply(_GONE)
     payload = got.get("payload") or {}
     if isinstance(payload, str):
         payload = json.loads(payload)
     kind = got.get("kind")
+    if kind == "study_material":
+        if action == "n":
+            return Reply("Ok, não guardei o arquivo.")
+        if action == "y":
+            return Reply(save_material(payload, db_mod, fetch, root, ack=ack))
+        return pick_material(payload, int(action[1:]), chat_id, db_mod)
     if kind not in ("study_publish", "study_remove"):
-        return "Esse tipo de confirmação ainda não é tratado."
-    if parts[1] == "n":
-        return "Ok, nada publicado (rascunho mantido)." if kind == "study_publish" else "Ok, mantido."
+        return Reply("Esse tipo de confirmação ainda não é tratado.")
+    if action == "n":
+        return Reply("Ok, nada publicado (rascunho mantido)." if kind == "study_publish"
+                     else "Ok, mantido.")
     if kind == "study_publish":
-        return publish(payload, chat_id, db_mod, integration, ack=ack)
-    return remove(payload, db_mod, integration, ack=ack)
+        return Reply(publish(payload, chat_id, db_mod, integration, ack=ack))
+    return Reply(remove(payload, db_mod, integration, ack=ack))
+
+
+# --- Telegram flow: study material (task 2.1) ------------------------------------------
+# No LLM. File name and caption come from third parties: sanitized in every text and in
+# the path; the file CONTENT is never opened or interpreted here (bytes -> hash -> disk).
+
+import unicodedata  # noqa: E402
+
+MATERIAL_MAX_BYTES = 20 * 1024 * 1024  # Bot API getFile limit
+MATERIAL_EXTS = {
+    "pdf": "leitura", "docx": "aula", "pptx": "aula", "txt": "leitura", "md": "leitura",
+    "png": "anotacao", "jpg": "anotacao", "jpeg": "anotacao", "webp": "anotacao",
+}
+MATERIAL_KINDS = ("aula", "leitura", "plano", "enunciado", "anotacao")
+MAX_OPTIONS = 5
+FILENAME_MAX = 120
+_UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
+_DATE_RE = re.compile(r"(?<!\d)(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?(?!\d)")
+_KIND_WORDS = (  # most specific first
+    ("plano", ("plano de ensino", "plano", "ementa")),
+    ("enunciado", ("enunciado", "prova", "lista de exercicios")),
+    ("anotacao", ("anotacao", "anotacoes", "caderno", "foto do quadro")),
+    ("leitura", ("leitura", "artigo", "texto", "capitulo")),
+    ("aula", ("aula", "slides", "slide")),
+)
+_FILLER = {"hoje", "ontem", "de", "da", "do", "das", "dos", "para", "aula", "leitura", "plano",
+           "enunciado", "anotacao", "anotacoes", "ensino", "prova", "slides", "slide", "artigo",
+           "texto", "caderno", "ementa", "capitulo", "lista", "exercicios", "quadro", "foto"}
+_NO_MATERIAL = (
+    "Não tenho nenhuma disciplina na grade ainda. Envie o .csv da grade (/grade modelo mostra "
+    "o formato) e reenvie o arquivo. Não guardei nada."
+)
+
+
+def material_root() -> str:
+    return os.getenv("EVI_STUDY_DIR", "/watched_folders/estudos").strip() or "/watched_folders/estudos"
+
+
+def _fold(text: str) -> str:
+    """Lower-case, accent-free, one line (for matching only)."""
+    t = unicodedata.normalize("NFKD", sanitize_name(text, 300))
+    return "".join(c for c in t if not unicodedata.combining(c)).lower()
+
+
+def slugify(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", _fold(text)).strip("-")[:60] or "sem-disciplina"
+
+
+def file_ext(name: str) -> str:
+    """Lower-case extension of the last path component (control/bidi stripped), '' if none."""
+    base = re.split(r"[\\/]", _CTRL.sub("", str(name or "")))[-1].strip()
+    return base.rsplit(".", 1)[1].lower() if "." in base.strip(".") else ""
+
+
+def sanitize_filename(name: str, ext: str) -> str:
+    """Only ``[A-Za-z0-9._-]``, no path part, no dots in the stem, <= FILENAME_MAX."""
+    base = re.split(r"[\\/]", _CTRL.sub("", str(name or "")))[-1]
+    stem = base.rsplit(".", 1)[0] if "." in base else base
+    stem = unicodedata.normalize("NFKD", stem)
+    stem = "".join(c for c in stem if not unicodedata.combining(c))
+    stem = _UNSAFE.sub("_", stem).replace(".", "_").strip("_-") or "arquivo"
+    return stem[: FILENAME_MAX - len(ext) - 1] + "." + ext
+
+
+def classify_kind(caption: str, ext: str) -> str:
+    c = " " + _fold(caption) + " "
+    for kind, words in _KIND_WORDS:
+        if any(f" {w} " in c or f" {w}." in c for w in words):
+            return kind
+    return MATERIAL_EXTS.get(ext, "leitura")
+
+
+def _parse_date(token_match, today: date) -> date | None:
+    d, m, y = token_match.groups()
+    year = today.year if not y else (int(y) + 2000 if len(y) == 2 else int(y))
+    try:
+        return date(year, int(m), int(d))
+    except ValueError:
+        return None
+
+
+def parse_caption(caption: str, today: date) -> tuple[date | None, list[str]]:
+    """-> (explicit date or None, discipline tokens). Pure, no LLM."""
+    c = _fold(caption)
+    when = None
+    m = _DATE_RE.search(c)
+    if m:
+        when = _parse_date(m, today)
+        c = c[: m.start()] + " " + c[m.end():]
+    if re.search(r"\bhoje\b", c):
+        when = today
+    elif re.search(r"\bontem\b", c):
+        when = today - timedelta(days=1)
+    toks = [t for t in re.findall(r"[a-z0-9]+", c) if len(t) >= 3 and t not in _FILLER]
+    return when, toks
+
+
+def match_disciplines(tokens: list[str], disciplines: list[str]) -> list[str]:
+    """Disciplines whose name (accent/case-insensitive) starts a word that a token prefixes."""
+    out = []
+    for disc in disciplines:
+        words = re.findall(r"[a-z0-9]+", _fold(disc))
+        if any(w.startswith(t) for t in tokens for w in words):
+            out.append(disc)
+    return out
+
+
+def _iso(d) -> str:
+    return d.isoformat() if hasattr(d, "isoformat") else str(d)
+
+
+def _fmt_date(iso: str) -> str:
+    try:
+        return date.fromisoformat(iso).strftime("%d/%m")
+    except ValueError:
+        return sanitize_name(iso, 10)
+
+
+def _candidates(db, caption: str, today: date) -> tuple[list[dict], str, str]:
+    """-> (candidates, state, unknown). A candidate is {session_key, discipline, date}.
+    state: ``ok`` (classes found), ``ask`` (none: ask the discipline), ``unknown`` (the
+    caption names a discipline that is not in the grade: ``unknown`` has the words)."""
+    sessions = [s for s in db.list_study_sessions()
+                if s.get("status") != "removed" and s.get("kind") != "sem_aula"]
+    discs = sorted({s["discipline"] for s in sessions})
+    when, tokens = parse_caption(caption, today)
+    matched = match_disciplines(tokens, discs) if tokens else []
+    target = when or today
+    if tokens and discs and not matched:  # never silently pick a different discipline
+        return ([{"session_key": None, "discipline": d, "date": target.isoformat()}
+                 for d in discs], "unknown", sanitize_name(" ".join(tokens), 40))
+    pool = [s for s in sessions if not matched or s["discipline"] in matched]
+    on_day = [s for s in pool if _iso(s["date"]) == target.isoformat()]
+    cands = [{"session_key": s["key"], "discipline": s["discipline"], "date": _iso(s["date"])}
+             for s in on_day]
+    if matched and when and not cands:  # discipline + date typed by the owner, no class that day
+        cands = [{"session_key": None, "discipline": d, "date": target.isoformat()} for d in matched]
+    if not cands:  # nothing today: ask which discipline (today's date)
+        cands = [{"session_key": None, "discipline": d, "date": target.isoformat()}
+                 for d in (matched or discs)]
+        return cands, "ask", ""
+    return cands, "ok", ""
+
+
+def _material_label(p: dict) -> str:
+    return f"«{sanitize_name(p['name'], 60)}» ({p['kind']}, {p['size'] // 1024} KB)"
+
+
+def _confirm_reply(payload: dict, chat_id, db) -> Reply:
+    pend = new_pending("study_material", {**payload, "step": "confirm"}, str(chat_id), TTL_MATERIAL)
+    store_pending(pend, db)
+    text = (f"Guardar {_material_label(payload)} em {sanitize_name(payload['discipline'], 60)} "
+            f"{_fmt_date(payload['date'])}?")
+    return Reply(text, _keyboard(pend.id, "✅ Guardar", "✖ Não guardar"))
+
+
+def pick_material(payload: dict, index: int, chat_id, db_mod=None) -> Reply:
+    opts = payload.get("options") or []
+    if payload.get("step") != "pick" or index >= len(opts):
+        return Reply("Botão inválido.")
+    base = {k: v for k, v in payload.items() if k not in ("options", "step")}
+    return _confirm_reply({**base, **opts[index]}, chat_id, _db(db_mod))
+
+
+def _default_fetch(file_id: str, max_bytes: int) -> bytes:
+    from services.telegram_poller import download_file, get_file_path
+
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    return download_file(token, get_file_path(token, str(file_id)), max_bytes)
+
+
+ALBUM_MAX = 3
+RATE_MAX = 5
+RATE_WINDOW = 60.0
+_rate_hits: dict[str, list[float]] = {}
+_album_seen: dict[tuple[str, str], list] = {}  # (chat, group) -> [accepted, warned, last_seen]
+
+
+def reset_material_limits() -> None:
+    _rate_hits.clear()
+    _album_seen.clear()
+
+
+def material_admission(chat_id, media_group_id=None, now: float | None = None) -> str | None:
+    """Download throttle, in memory: at most RATE_MAX receptions per minute per chat (sliding
+    window) and ALBUM_MAX files per ``media_group_id``. Returns None to proceed, else the
+    message to send (``""`` = stay silent, the album warning was already given)."""
+    import time as _time
+
+    t = _time.monotonic() if now is None else now
+    chat = str(chat_id)
+    for k in [k for k, v in _album_seen.items() if t - v[2] > 3600]:
+        del _album_seen[k]
+    if media_group_id:
+        key = (chat, str(media_group_id))
+        alb = _album_seen.setdefault(key, [0, False, t])
+        alb[2] = t
+        if alb[0] >= ALBUM_MAX:
+            if alb[1]:
+                return ""
+            alb[1] = True
+            return f"Limite de {ALBUM_MAX} por álbum; reenvie os demais. Não baixei os outros."
+    hits = [h for h in _rate_hits.get(chat, []) if t - h < RATE_WINDOW]
+    if len(hits) >= RATE_MAX:
+        _rate_hits[chat] = hits
+        return (f"Muitos arquivos em pouco tempo (máximo {RATE_MAX} por minuto). "
+                "Reenvie este daqui a pouco. Não baixei nada.")
+    hits.append(t)
+    _rate_hits[chat] = hits
+    if media_group_id:
+        _album_seen[(chat, str(media_group_id))][0] += 1
+    return None
+
+
+def receive_material(info: dict, chat_id, db_mod=None, fetch=None,
+                     now: datetime | None = None) -> list[Reply]:
+    """``info``: file_id, name, size (may be None), caption. Download -> sha256 -> association
+    proposal. Nothing reaches the study folder here: only a ✅ does (``save_material``)."""
+    from services.soft_fail import soft_fail
+
+    db = _db(db_mod)
+    fetch = fetch or _default_fetch
+    name = str(info.get("name") or "")
+    shown = sanitize_name(name, 60) or "arquivo"
+    ext = file_ext(name)
+    if ext not in MATERIAL_EXTS:
+        return [Reply(f"Não guardo «{shown}»: tipo não suportado. Aceito: "
+                      + ", ".join(sorted(MATERIAL_EXTS)) + ". Não baixei nada.")]
+    size = info.get("size")
+    if isinstance(size, (int, float)) and size > MATERIAL_MAX_BYTES:
+        return [Reply(f"«{shown}» passa de 20 MB (limite do Telegram para bots). Copie o arquivo "
+                      "direto para a pasta watched_folders/estudos. Não guardei nada.")]
+    try:
+        raw = fetch(str(info.get("file_id", "")), MATERIAL_MAX_BYTES)
+    except Exception as exc:
+        soft_fail("study.receive_material.download", exc)
+        return [Reply("Não consegui baixar o arquivo. Tente enviar de novo.")]
+    if not raw or len(raw) > MATERIAL_MAX_BYTES:
+        return [Reply("Arquivo vazio ou grande demais (máximo 20 MB). Não guardei nada.")]
+    sha = hashlib.sha256(raw).hexdigest()
+    today = (now or datetime.now(_tz())).date()
+    caption = str(info.get("caption") or "")
+    try:
+        dup = db.get_study_material_by_sha(sha)
+        cands, state, unknown = ([], "", "") if dup else _candidates(db, caption, today)
+    except Exception as exc:
+        soft_fail("study.receive_material.db", exc)
+        return [Reply("Não consegui consultar a grade agora. Não guardei nada; tente de novo.")]
+    if dup:
+        where = sanitize_name(dup.get("discipline") or "", 60)
+        return [Reply(f"Já tenho este arquivo{' (' + where + ')' if where else ''}. Não dupliquei.")]
+    if not cands:
+        return [Reply(_NO_MATERIAL)]
+    kind = classify_kind(caption, ext)
+    base = {"file_id": str(info.get("file_id", "")), "sha": sha, "name": sanitize_filename(name, ext),
+            "kind": kind, "size": len(raw)}
+    try:
+        if len(cands) == 1 and state == "ok":
+            return [_confirm_reply({**base, **cands[0]}, chat_id, db)]
+        opts = cands[:MAX_OPTIONS]
+        pend = new_pending("study_material", {**base, "step": "pick", "options": opts},
+                           str(chat_id), TTL_MATERIAL)
+        store_pending(pend, db)
+    except Exception as exc:
+        soft_fail("study.receive_material.pending", exc)
+        return [Reply("Não consegui registrar a confirmação agora. Não guardei nada.")]
+    rows = [[{"text": f"{sanitize_name(o['discipline'], 30)} {_fmt_date(o['date'])}",
+              "callback_data": callback_data(f"p{i}", pend.id)}] for i, o in enumerate(opts)]
+    rows.append([{"text": "✖ Não guardar", "callback_data": callback_data("n", pend.id)}])
+    label = _material_label({**base, "kind": kind})
+    more = " Para outra data, reenvie com a legenda 'disciplina dd/mm'."
+    if state == "unknown":
+        text = f"Não reconheci a disciplina «{unknown}». Em qual disciplina guardo {label}?"
+    elif state == "ask":
+        text = f"Não achei aula para associar. Em qual disciplina guardo {label}?" + more
+    else:
+        text = f"Em qual aula guardo {label}?"
+    return [Reply(text, {"inline_keyboard": rows})]
+
+
+class _Duplicate(Exception):
+    pass
+
+
+def store_file(raw: bytes, sha: str, discipline: str, day: str, name: str,
+               root: str | None = None, register=None) -> str:
+    """Write ``raw`` as ``<root>/<discipline-slug>/<day>/<name>`` (0640, dirs 0750) through
+    directory descriptors (``dir_fd`` + ``O_NOFOLLOW``): a component swapped for a symlink
+    between steps cannot redirect the write out of the root. Name collision -> ``-<sha8>``.
+
+    ``register(path)`` runs once the file is on disk; if it raises, the file and the
+    directories created BY THIS CALL (only if empty) are removed and the error re-raised.
+    Any failure leaves nothing behind."""
+    root = os.path.realpath(root or material_root())  # a symlinked root is resolved up front
+    os.makedirs(root, mode=0o750, exist_ok=True)
+    date.fromisoformat(day)  # never a free-form path part
+    parts = (slugify(discipline), day)
+    fds: list[int] = []
+    made: list[tuple[int, str]] = []  # (parent fd, name) of directories created now
+    written: tuple[int, str] | None = None
+    dflags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        cur = os.open(root, dflags)
+        fds.append(cur)
+        for part in parts:
+            try:
+                os.mkdir(part, 0o750, dir_fd=cur)
+                new = True
+            except FileExistsError:
+                new = False
+            nxt = os.open(part, dflags, dir_fd=cur)  # symlink -> ELOOP/ENOTDIR
+            fds.append(nxt)
+            if new:
+                os.fchmod(nxt, 0o750)
+                made.append((cur, part))
+            cur = nxt
+        stem, ext = name.rsplit(".", 1)
+        fname = name
+        wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(fname, wflags, 0o640, dir_fd=cur)
+        except FileExistsError:
+            fname = f"{stem}-{sha[:8]}.{ext}"
+            fd = os.open(fname, wflags, 0o640, dir_fd=cur)
+        written = (cur, fname)
+        with os.fdopen(fd, "wb") as fh:
+            os.fchmod(fh.fileno(), 0o640)  # explicit: independent of the process umask
+            fh.write(raw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        path = os.path.join(root, *parts, fname)
+        if register is not None:
+            register(path)
+        return path
+    except BaseException:
+        if written:
+            try:
+                os.unlink(written[1], dir_fd=written[0])
+            except OSError:
+                pass
+        for parent, part in reversed(made):  # bottom-up, only what this call created
+            try:
+                os.rmdir(part, dir_fd=parent)
+            except OSError:
+                pass
+        raise
+    finally:
+        for fd in fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def save_material(payload: dict, db_mod=None, fetch=None, root: str | None = None,
+                  ack=None) -> str:
+    """✅: ack, re-download by file_id, verify the hash, write, register. Nothing stays
+    half-done; every swallowed failure goes to ``soft_fail``."""
+    from services.soft_fail import soft_fail
+
+    db = _db(db_mod)
+    fetch = fetch or _default_fetch
+    if payload.get("step") != "confirm" or payload.get("kind") not in MATERIAL_KINDS:
+        return "Confirmação inválida. Não guardei nada."
+    if ack is not None:
+        try:
+            ack("Gravando…")  # before the re-download: Telegram answers expire fast
+        except Exception as exc:
+            soft_fail("study.save_material.ack", exc)
+    try:
+        raw = fetch(str(payload.get("file_id", "")), MATERIAL_MAX_BYTES)
+    except Exception as exc:
+        soft_fail("study.save_material.download", exc)
+        return "Não consegui baixar o arquivo de novo. Reenvie-o. Não guardei nada."
+    if hashlib.sha256(raw).hexdigest() != payload.get("sha"):
+        return "O arquivo baixado não confere com o que foi enviado. Reenvie-o. Não guardei nada."
+    stage = ["disco"]
+
+    def register(path: str) -> None:
+        stage[0] = "banco"
+        mid = db.add_study_material(payload["sha"], path, payload["kind"], payload["discipline"],
+                                    payload.get("session_key"), len(raw), "telegram", "pendente")
+        if mid is None:
+            raise _Duplicate()
+
+    try:
+        store_file(raw, payload["sha"], payload["discipline"], payload["date"],
+                   payload["name"], root, register)
+    except _Duplicate:
+        return "Esse arquivo já estava guardado. Não dupliquei."
+    except Exception as exc:
+        soft_fail(f"study.save_material.{stage[0]}", exc)
+        if stage[0] == "banco":
+            return "Não consegui registrar o arquivo. Nada ficou salvo."
+        return "Não consegui gravar o arquivo em disco. Não guardei nada."
+    return (f"Guardado: {_material_label(payload)} em {sanitize_name(payload['discipline'], 60)} "
+            f"{_fmt_date(payload['date'])}.")

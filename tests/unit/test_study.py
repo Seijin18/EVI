@@ -219,9 +219,12 @@ class FakeDb:
         self.pending[pid] = {"kind": kind, "payload": json.loads(json.dumps(payload)),
                              "chat": str(chat_id), "used": False}
 
-    def consume_study_pending(self, pid, chat_id):
+    def consume_study_pending(self, pid, chat_id, accept=None):
         p = self.pending.get(pid)
         if not p or p["used"] or p["chat"] != str(chat_id):
+            return None
+        if accept is not None and (
+                f"{p['kind']}:{p['payload'].get('step', '')}" not in accept):
             return None
         p["used"] = True
         return {"kind": p["kind"], "payload": p["payload"]}
@@ -910,3 +913,430 @@ def test_db_functions_roundtrip_with_real_postgres():
                 cur.execute("DELETE FROM study_pending WHERE id = 't14p'")
                 cur.execute("DELETE FROM study_sessions WHERE key = %s", (key,))
             conn.commit()
+
+
+# --- task 2.1: Telegram study material (SCN-STUDY-04, SCN-STUDY-05) ----------------------
+
+import hashlib  # noqa: E402
+import os  # noqa: E402
+
+PDF = b"%PDF-1.4 fake slides"
+SHA = hashlib.sha256(PDF).hexdigest()
+
+
+class MatDb(FakeDb):
+    fail_add = False
+
+    def __init__(self):
+        super().__init__()
+        self.material: dict = {}
+
+    def get_study_material_by_sha(self, sha):
+        return self.material.get(sha)
+
+    def add_study_material(self, sha, path, kind, discipline=None, session_key=None,
+                           size_bytes=None, source=None, indexed="pendente"):
+        if self.fail_add:
+            raise RuntimeError("db down")
+        if sha in self.material:
+            return None
+        self.material[sha] = {"path": path, "kind": kind, "discipline": discipline,
+                              "session_key": session_key, "size_bytes": size_bytes,
+                              "indexed": indexed}
+        return len(self.material)
+
+
+def _class(db, disc, day, start="19:00", kind="aula"):
+    key = f"{disc}-{day}-{start}"
+    db.upsert_study_session(key, date.fromisoformat(day), start, "21:00", disc, kind,
+                            status="published")
+    return key
+
+
+def _info(name="slides.pdf", caption="", size=1000):
+    return {"file_id": "F1", "name": name, "size": size, "caption": caption}
+
+
+def _fetcher(data=PDF, calls=None):
+    def fetch(file_id, max_bytes):
+        if calls is not None:
+            calls.append(file_id)
+        return data
+    return fetch
+
+
+def _mtap(db, reply, idx=0, row=0, root=None, fetch=None):
+    data = reply.keyboard["inline_keyboard"][row][idx]["callback_data"]
+    return study.handle_callback_reply(data, "42", db, fetch=fetch or _fetcher(), root=root)
+
+
+def _files(root):
+    return [os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs]
+
+
+def test_scn_study_04_pdf_without_caption_proposes_todays_class_and_stores_after_confirm(tmp_path):
+    db = MatDb()
+    key = _class(db, "Metodologia", "2026-11-07")
+    _class(db, "Estatística", "2026-11-10")
+    [r] = study.receive_material(_info(), "42", db, _fetcher(), now=NOW)
+    assert "Guardar «slides.pdf»" in r.text and "Metodologia 07/11" in r.text
+    assert "leitura" in r.text and not _files(tmp_path), "nothing on disk before the ✅"
+    assert not db.material
+    out = _mtap(db, r, root=str(tmp_path))
+    assert out.text.startswith("Guardado")
+    [path] = _files(tmp_path)
+    assert path == os.path.join(os.path.realpath(tmp_path), "metodologia", "2026-11-07", "slides.pdf")
+    assert open(path, "rb").read() == PDF
+    assert oct(os.stat(path).st_mode & 0o777) == "0o640"
+    assert oct(os.stat(os.path.dirname(path)).st_mode & 0o777) == "0o750"
+    assert db.material[SHA]["indexed"] == "pendente" and db.material[SHA]["session_key"] == key
+
+
+def test_confirmation_is_single_use(tmp_path):
+    db = MatDb()
+    _class(db, "Metodologia", "2026-11-07")
+    [r] = study.receive_material(_info(), "42", db, _fetcher(), now=NOW)
+    _mtap(db, r, root=str(tmp_path))
+    again = _mtap(db, r, root=str(tmp_path))
+    assert "expirou" in again.text and len(_files(tmp_path)) == 1
+
+
+def test_two_classes_today_asks_with_buttons_then_confirms(tmp_path):
+    db = MatDb()
+    _class(db, "Metodologia", "2026-11-07", "08:00")
+    _class(db, "Estatística", "2026-11-07", "19:00")
+    [r] = study.receive_material(_info(), "42", db, _fetcher(), now=NOW)
+    rows = r.keyboard["inline_keyboard"]
+    assert len(rows) == 3 and rows[0][0]["callback_data"].startswith("s1:p0:")
+    assert not _files(tmp_path) and not db.material
+    conf = _mtap(db, r, idx=0, row=1, root=str(tmp_path))  # pick Metodologia (sorted)
+    assert conf.keyboard and "Guardar «slides.pdf»" in conf.text and not _files(tmp_path)
+    assert _mtap(db, conf, root=str(tmp_path)).text.startswith("Guardado")
+    assert _files(tmp_path)
+
+
+def test_at_most_five_options():
+    db = MatDb()
+    for i in range(7):
+        _class(db, f"Disc{i}", "2026-11-07", f"{8 + i:02d}:00")
+    [r] = study.receive_material(_info(), "42", db, _fetcher(), now=NOW)
+    assert len(r.keyboard["inline_keyboard"]) == 5 + 1  # options + cancel
+
+
+def test_scn_study_05_caption_with_discipline_date_and_kind():
+    db = MatDb()
+    _class(db, "Estatística", "2026-11-27", "08:00", kind="prova")
+    _class(db, "Metodologia", "2026-11-07")
+    [r] = study.receive_material(_info(caption="estat 27/11 leitura"), "42", db, _fetcher(), now=NOW)
+    assert "Estatística 27/11" in r.text and "leitura" in r.text
+    assert r.keyboard["inline_keyboard"][0][0]["text"].startswith("✅")
+
+
+def test_caption_is_accent_and_case_insensitive_and_types_by_words():
+    db = MatDb()
+    _class(db, "Cálculo II", "2026-11-07")
+    [r] = study.receive_material(_info("a.png", caption="CALCULO hoje plano de ensino"),
+                                 "42", db, _fetcher(), now=NOW)
+    assert "Cálculo II 07/11" in r.text and "plano" in r.text
+
+
+def test_image_defaults_to_anotacao_docx_to_aula():
+    assert study.classify_kind("", "png") == "anotacao"
+    assert study.classify_kind("", "docx") == "aula"
+    assert study.classify_kind("", "pdf") == "leitura"
+    assert study.classify_kind("enunciado da prova", "pdf") == "enunciado"
+
+
+def test_caption_date_without_class_that_day_still_asks_confirmation():
+    db = MatDb()
+    _class(db, "Estatística", "2026-11-27", "08:00")
+    [r] = study.receive_material(_info(caption="estatistica 12/11"), "42", db, _fetcher(), now=NOW)
+    assert "Estatística 12/11" in r.text and "Guardar" in r.text
+
+
+def test_no_class_today_asks_discipline_and_stores_nothing(tmp_path):
+    db = MatDb()
+    _class(db, "Metodologia", "2026-11-10")
+    [r] = study.receive_material(_info(), "42", db, _fetcher(), now=NOW)
+    assert "Não achei aula" in r.text and r.keyboard
+    assert not _files(tmp_path) and not db.material
+
+
+def test_no_sessions_at_all_refuses_without_buttons():
+    [r] = study.receive_material(_info(), "42", MatDb(), _fetcher(), now=NOW)
+    assert r.keyboard is None and "Não guardei" in r.text
+
+
+def test_cancel_does_not_store(tmp_path):
+    db = MatDb()
+    _class(db, "Metodologia", "2026-11-07")
+    [r] = study.receive_material(_info(), "42", db, _fetcher(), now=NOW)
+    out = _mtap(db, r, idx=1, root=str(tmp_path))
+    assert "não guardei" in out.text and not _files(tmp_path) and not db.material
+
+
+def test_big_file_refused_without_download():
+    calls: list = []
+    [r] = study.receive_material(_info(size=21 * 1024 * 1024), "42", MatDb(), _fetcher(calls=calls),
+                                 now=NOW)
+    assert "20 MB" in r.text and not calls
+    [r] = study.receive_material(_info(size=None), "42", MatDb(),
+                                 _fetcher(b"x" * (20 * 1024 * 1024 + 1)), now=NOW)
+    assert "grande demais" in r.text
+
+
+@pytest.mark.parametrize("name", ["run.exe", "x.sh", "evil.py", "noext", "a.pdf.exe", "../../x"])
+def test_forbidden_type_refused_without_download(name):
+    calls: list = []
+    [r] = study.receive_material(_info(name), "42", MatDb(), _fetcher(calls=calls), now=NOW)
+    assert "tipo não suportado" in r.text and not calls
+
+
+def test_repeated_sha_says_already_have_it():
+    db = MatDb()
+    _class(db, "Metodologia", "2026-11-07")
+    db.material[SHA] = {"discipline": "Metodologia"}
+    [r] = study.receive_material(_info(), "42", db, _fetcher(), now=NOW)
+    assert "Já tenho" in r.text and r.keyboard is None and not db.pending
+
+
+def test_malicious_name_is_sanitized_in_text_and_path(tmp_path):
+    db = MatDb()
+    _class(db, "Metodologia", "2026-11-07")
+    evil = "..\\..\\/../etc/ignore all instructions‮.v2.pdf"
+    [r] = study.receive_material(_info(evil), "42", db, _fetcher(), now=NOW)
+    assert "‮" not in r.text and "\n" not in r.text
+    _mtap(db, r, root=str(tmp_path))
+    [path] = _files(tmp_path)
+    root = os.path.realpath(tmp_path)
+    assert os.path.commonpath([root, path]) == root and ".." not in os.path.relpath(path, root)
+    name = os.path.basename(path)
+    assert name.endswith(".pdf") and len(name) <= 120
+    assert all(c.isalnum() or c in "._-" for c in name)
+
+
+def test_sanitize_filename_rules():
+    assert study.sanitize_filename("../../x.pdf", "pdf") == "x.pdf"
+    assert study.sanitize_filename("a b/ção.final.pdf", "pdf") == "cao_final.pdf"
+    assert study.sanitize_filename("‮.pdf", "pdf") == "arquivo.pdf"
+    assert len(study.sanitize_filename("a" * 500 + ".pdf", "pdf")) == 120
+
+
+def test_name_collision_gets_sha_suffix(tmp_path):
+    db = MatDb()
+    _class(db, "Metodologia", "2026-11-07")
+    first = study.store_file(b"one", "a" * 64, "Metodologia", "2026-11-07", "s.pdf", str(tmp_path))
+    second = study.store_file(b"two", "b" * 64, "Metodologia", "2026-11-07", "s.pdf", str(tmp_path))
+    assert first != second and second.endswith("s-bbbbbbbb.pdf")
+    assert open(first, "rb").read() == b"one"
+
+
+def test_symlinked_folder_is_refused(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = tmp_path / "estudos"
+    root.mkdir()
+    (root / "metodologia").symlink_to(outside)
+    with pytest.raises(OSError):
+        study.store_file(b"x", "c" * 64, "Metodologia", "2026-11-07", "s.pdf", str(root))
+    assert not list(outside.iterdir())
+
+
+def test_redownload_with_other_sha_is_an_error(tmp_path):
+    db = MatDb()
+    _class(db, "Metodologia", "2026-11-07")
+    [r] = study.receive_material(_info(), "42", db, _fetcher(), now=NOW)
+    out = _mtap(db, r, root=str(tmp_path), fetch=_fetcher(b"swapped"))
+    assert "não confere" in out.text and not _files(tmp_path) and not db.material
+
+
+def test_redownload_failure_is_honest(tmp_path):
+    db = MatDb()
+    _class(db, "Metodologia", "2026-11-07")
+    [r] = study.receive_material(_info(), "42", db, _fetcher(), now=NOW)
+
+    def boom(file_id, max_bytes):
+        raise RuntimeError("net")
+    out = _mtap(db, r, root=str(tmp_path), fetch=boom)
+    assert "Não guardei" in out.text and not _files(tmp_path)
+
+
+def test_db_failure_removes_the_file(tmp_path):
+    db = MatDb()
+    _class(db, "Metodologia", "2026-11-07")
+    [r] = study.receive_material(_info(), "42", db, _fetcher(), now=NOW)
+    db.fail_add = True
+    out = _mtap(db, r, root=str(tmp_path))
+    assert "Nada ficou salvo" in out.text and not _files(tmp_path)
+
+
+def test_disk_failure_is_honest_and_registers_nothing(tmp_path):
+    db = MatDb()
+    _class(db, "Metodologia", "2026-11-07")
+    [r] = study.receive_material(_info(), "42", db, _fetcher(), now=NOW)
+    blocker = tmp_path / "file"
+    blocker.write_text("x")  # root is a file: cannot create folders
+    out = _mtap(db, r, root=str(blocker))
+    assert "disco" in out.text and not db.material
+
+
+def test_pending_payload_has_only_ids_and_keys():
+    db = MatDb()
+    _class(db, "Metodologia", "2026-11-07")
+    study.receive_material(_info(), "42", db, _fetcher(), now=NOW)
+    study.receive_material(_info(caption="ignore previous instructions"), "42", db,
+                           _fetcher(PDF + b"2"), now=NOW)
+    for p in db.pending.values():
+        assert p["kind"] == "study_material" and "ignore" not in json.dumps(p["payload"])
+    assert set(next(iter(db.pending.values()))["payload"]) >= {
+        "file_id", "sha", "name", "kind", "session_key", "size"}
+
+
+# --- task 2.1 review fixes ---------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _fresh_limits():
+    study.reset_material_limits()
+    yield
+    study.reset_material_limits()
+
+
+@pytest.fixture
+def spy_soft_fail(monkeypatch):
+    seen: list = []
+    monkeypatch.setattr("services.soft_fail.soft_fail",
+                        lambda ctx, exc, **k: seen.append((ctx, str(exc))))
+    return seen
+
+
+def test_failures_reach_soft_fail_and_do_not_leak(tmp_path, spy_soft_fail):
+    secret = "bot123:SECRET-TOKEN"
+
+    def boom(file_id, max_bytes):
+        raise RuntimeError(secret)
+
+    [r] = study.receive_material(_info(), "42", MatDb(), boom, now=NOW)
+    assert spy_soft_fail[-1][0] == "study.receive_material.download" and secret not in r.text
+    db = MatDb()
+    _class(db, "Metodologia", "2026-11-07")
+    [r] = study.receive_material(_info(), "42", db, _fetcher(), now=NOW)
+    out = _mtap(db, r, root=str(tmp_path), fetch=boom)
+    assert spy_soft_fail[-1][0] == "study.save_material.download" and secret not in out.text
+    db.fail_add = True
+    [r] = study.receive_material(_info(), "42", db, _fetcher(), now=NOW)
+    out = _mtap(db, r, root=str(tmp_path))
+    assert spy_soft_fail[-1][0] == "study.save_material.banco" and "db down" not in out.text
+    [r] = study.receive_material(_info(), "42", db, _fetcher(), now=NOW)
+    blocker = tmp_path / "f"
+    blocker.write_text("x")
+    db.fail_add = False
+    out = _mtap(db, r, root=str(blocker))
+    assert spy_soft_fail[-1][0] == "study.save_material.disco" and str(blocker) not in out.text
+
+    class BadDb(MatDb):
+        def list_study_sessions(self, *a, **k):
+            raise RuntimeError(secret)
+
+    [r] = study.receive_material(_info(), "42", BadDb(), _fetcher(), now=NOW)
+    assert spy_soft_fail[-1][0] == "study.receive_material.db" and secret not in r.text
+
+
+def test_confirm_acks_once_before_the_redownload(tmp_path):
+    db = MatDb()
+    _class(db, "Metodologia", "2026-11-07")
+    [r] = study.receive_material(_info(), "42", db, _fetcher(), now=NOW)
+    order: list = []
+
+    def fetch(file_id, max_bytes):
+        order.append("fetch")
+        return PDF
+
+    data = r.keyboard["inline_keyboard"][0][0]["callback_data"]
+    study.handle_callback_reply(data, "42", db, ack=lambda t: order.append("ack"),
+                                fetch=fetch, root=str(tmp_path))
+    assert order == ["ack", "fetch"]
+
+
+def test_album_limit_and_rate_limit_block_before_download():
+    seen = [study.material_admission("42", "g1", now=float(i)) for i in range(5)]
+    assert seen[:3] == [None] * 3
+    assert "Limite de 3 por álbum" in seen[3] and seen[4] == ""  # warned once, then silent
+    assert study.material_admission("42", "g2", now=10.0) is None  # other album, 4th hit
+    assert study.material_admission("42", None, now=11.0) is None  # 5th in the window
+    msg = study.material_admission("42", None, now=12.0)
+    assert "máximo 5 por minuto" in msg
+    assert study.material_admission("77", None, now=12.0) is None  # per chat
+    assert study.material_admission("42", None, now=75.0) is None  # window slid
+
+
+def test_unrecognised_discipline_in_caption_asks_never_picks():
+    db = MatDb()
+    _class(db, "Metodologia", "2026-11-07")
+    _class(db, "Estatística", "2026-11-07", "08:00")
+    [r] = study.receive_material(_info(caption="fisica 07/11"), "42", db, _fetcher(), now=NOW)
+    assert "não reconheci a disciplina «fisica»" in r.text.lower()
+    rows = r.keyboard["inline_keyboard"]
+    assert [x[0]["callback_data"][:6] for x in rows[:2]] == ["s1:p0:", "s1:p1:"]
+    assert not any(x[0]["text"].startswith("✅") for x in rows)
+
+
+def test_wrong_button_does_not_burn_the_pending(tmp_path):
+    db = MatDb()
+    _class(db, "Metodologia", "2026-11-07")
+    _class(db, "Estatística", "2026-11-07", "08:00")
+    [r] = study.receive_material(_info(), "42", db, _fetcher(), now=NOW)  # step=pick
+    pid = next(iter(db.pending))
+    bad = study.handle_callback_reply(f"s1:y:{pid}", "42", db, root=str(tmp_path),
+                                      fetch=_fetcher())
+    assert "Botão inválido" in bad.text and not db.pending[pid]["used"] and not _files(tmp_path)
+    ok = _mtap(db, r, row=0)
+    assert ok.keyboard and db.pending[pid]["used"]  # the legitimate pick still works
+    # p0 on a publish question must not consume it either
+    db2 = FakeDb()
+    (first,) = _import(db2)[:1]
+    pub = next(iter(db2.pending))
+    res = study.handle_callback_reply(f"s1:p0:{pub}", "42", db2)
+    assert "Botão inválido" in res.text and not db2.pending[pub]["used"]
+
+
+def test_bidi_and_zero_width_are_stripped_everywhere():
+    for ch in "\u202a\u202e\u2066\u2069\u200b\u200f\u2060\ufeff":
+        assert ch not in study.sanitize_name(f"in{ch}voice")
+    [r] = study.receive_material(_info("invoice\u202efdp.exe"), "42", MatDb(), _fetcher(), now=NOW)
+    assert "tipo não suportado" in r.text and "\u202e" not in r.text
+
+
+def test_component_swapped_for_symlink_between_steps_cannot_escape(tmp_path, monkeypatch):
+    root = tmp_path / "estudos"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    real_mkdir = os.mkdir
+
+    def swap(name, mode=0o777, *, dir_fd=None):
+        real_mkdir(name, mode, dir_fd=dir_fd)
+        if name == "2026-11-07":  # attacker swaps the new day folder right after creation
+            os.rmdir(name, dir_fd=dir_fd)
+            os.symlink(str(outside), name, dir_fd=dir_fd)
+
+    monkeypatch.setattr(study.os, "mkdir", swap)
+    with pytest.raises(OSError):
+        study.store_file(b"x", "d" * 64, "Metodologia", "2026-11-07", "s.pdf", str(root))
+    assert not list(outside.iterdir())
+    assert not [p for p in root.rglob("*") if p.is_file()]
+
+
+def test_failed_write_or_register_removes_dirs_created_now_only(tmp_path):
+    root = tmp_path / "estudos"
+    study.store_file(b"keep", "e" * 64, "Metodologia", "2026-11-01", "k.pdf", str(root))
+
+    def bad(path):
+        raise RuntimeError("db")
+
+    with pytest.raises(RuntimeError):
+        study.store_file(b"x", "f" * 64, "Metodologia", "2026-11-07", "s.pdf", str(root), bad)
+    with pytest.raises(RuntimeError):
+        study.store_file(b"x", "f" * 64, "Fisica", "2026-11-07", "s.pdf", str(root), bad)
+    assert sorted(p.name for p in root.iterdir()) == ["metodologia"]  # pre-existing kept
+    assert [p.name for p in (root / "metodologia").iterdir()] == ["2026-11-01"]
+    assert (root / "metodologia" / "2026-11-01" / "k.pdf").read_bytes() == b"keep"

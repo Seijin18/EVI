@@ -3129,16 +3129,24 @@ def create_study_pending(pending_id: str, kind: str, payload: Dict[str, Any], ch
         conn.commit()
 
 
-def consume_study_pending(pending_id: str, chat_id: str) -> Dict[str, Any] | None:
+def consume_study_pending(pending_id: str, chat_id: str,
+                          accept=None) -> Dict[str, Any] | None:
     """Single-use, atomic: the first caller for the right chat before expiry gets
-    ``{"kind", "payload"}``; every later/other/expired call gets None."""
+    ``{"kind", "payload"}``; every later/other/expired call gets None.
+
+    ``accept`` (optional) is a list of ``"kind:step"`` specs (step = ``payload->>'step'``,
+    empty when absent). A pending whose kind/step is not listed is NOT consumed, so a wrong
+    button never destroys the legitimate confirmation."""
     with _conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "UPDATE study_pending SET consumed_at = now() "
                 "WHERE id = %s AND chat_id = %s AND consumed_at IS NULL AND expires_at > now() "
+                "AND (%s::text[] IS NULL OR (kind || ':' || COALESCE(payload->>'step', '')) "
+                "= ANY(%s::text[])) "
                 "RETURNING payload, kind",
-                (pending_id, str(chat_id)),
+                (pending_id, str(chat_id), list(accept) if accept else None,
+                 list(accept) if accept else None),
             )
             row = cur.fetchone()
         conn.commit()

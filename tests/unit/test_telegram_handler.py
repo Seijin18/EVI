@@ -1030,11 +1030,6 @@ def test_csv_without_sender_fails_closed(study_env):
     assert not dl.called and out.get("skipped")
 
 
-def test_non_csv_document_keeps_current_behaviour(study_env):
-    out, send, _, dl = _run_doc(_doc_update(name="slides.pdf"))
-    assert out["skipped"] == "no text" and not dl.called and not send.called
-
-
 def test_big_csv_is_refused_without_download(study_env):
     fdb, _ = study_env
     out, send, _, dl = _run_doc(_doc_update(size=2_000_000))
@@ -1117,3 +1112,159 @@ def test_grade_without_argument_explains_the_flow_and_modelo_still_works():
     from services.help_text import build_help
 
     assert "csv" in build_help()
+
+
+# --- evi-study-calendar 2.1: document/photo as study material --------------------------------
+
+from datetime import date as _date  # noqa: E402
+
+from test_study import PDF, MatDb  # noqa: E402
+
+
+@pytest.fixture
+def mat_env(monkeypatch, tmp_path):
+    from services import study
+
+    fdb = MatDb()
+    study.reset_material_limits()
+    monkeypatch.setattr(study, "_db", lambda db_mod=None: db_mod or fdb)
+    monkeypatch.setenv("EVI_STUDY_DIR", str(tmp_path / "estudos"))
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "tok")
+    today = study.datetime.now(study._tz()).date().isoformat()
+    fdb.upsert_study_session("k1", _date.fromisoformat(today), "19:00", "21:00", "Metodologia",
+                             "aula", status="published")
+    return fdb, tmp_path / "estudos"
+
+
+def _run_material(update, data=PDF):
+    with (
+        patch("services.telegram_handler.send_telegram_message", return_value=True) as send,
+        patch("services.telegram_poller.get_file_path", return_value="p/x") as gfp,
+        patch("services.telegram_poller.download_file", return_value=data) as dl,
+    ):
+        out = process_telegram_update(update, lambda m, s: pytest.fail("LLM must not run"))
+    return out, send, dl
+
+
+def test_pdf_document_proposes_then_confirm_tap_stores(mat_env):
+    fdb, root = mat_env
+    out, send, dl = _run_material(_doc_update(name="slides.pdf"))
+    assert out["study_material"] and dl.called and not root.exists()
+    kb = send.call_args.kwargs["reply_markup"]["inline_keyboard"][0]
+    assert "Metodologia" in send.call_args.args[0] and kb[0]["callback_data"].startswith("s1:y:")
+    with (
+        patch("services.telegram_notify.answer_callback"),
+        patch("services.telegram_notify.edit_message_text") as edit,
+        patch("services.telegram_handler.handle_briefing_callback") as brief,
+        patch("services.telegram_poller.get_file_path", return_value="p/x"),
+        patch("services.telegram_poller.download_file", return_value=PDF),
+    ):
+        res = process_telegram_update(_tap_update(kb[0]["callback_data"]), lambda m, s: {})
+    assert not brief.called and res["callback"] == "study"
+    assert edit.call_args.args[2].startswith("Guardado")
+    assert len([f for _, _, fs in os.walk(root) for f in fs]) == 1 and len(fdb.material) == 1
+
+
+def test_pick_tap_sends_new_confirmation_message(mat_env):
+    fdb, root = mat_env
+    from services import study
+
+    day = _date.fromisoformat(next(iter(fdb.sessions.values()))["date"].isoformat())
+    fdb.upsert_study_session("k2", day, "08:00", "09:00", "Estatística", "aula", status="published")
+    _, send, _ = _run_material(_doc_update(name="a.pdf"))
+    pick = send.call_args.kwargs["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    assert pick.startswith("s1:p0:")
+    with (
+        patch("services.telegram_notify.answer_callback"),
+        patch("services.telegram_notify.edit_message_text") as edit,
+        patch("services.telegram_handler.send_telegram_message", return_value=True) as send2,
+    ):
+        process_telegram_update(_tap_update(pick), lambda m, s: {})
+    assert "Guardar «a.pdf»" in send2.call_args.args[0] and send2.call_args.kwargs["reply_markup"]
+    assert edit.call_args.args[2] == "Opção escolhida." and not root.exists()
+    assert study.TTL_MATERIAL == 30 * 24 * 3600
+
+
+def test_photo_uses_largest_size(mat_env):
+    msg = {"chat": {"id": 933619568}, "from": {"id": 933619568},
+           "photo": [{"file_id": "small", "width": 90, "height": 60, "file_size": 10},
+                     {"file_id": "big", "width": 1280, "height": 960, "file_size": 50000},
+                     {"file_id": "mid", "width": 320, "height": 240, "file_size": 900}]}
+    with (
+        patch("services.telegram_handler.send_telegram_message", return_value=True),
+        patch("services.telegram_poller.get_file_path", return_value="p/x") as gfp,
+        patch("services.telegram_poller.download_file", return_value=b"\xff\xd8jpg"),
+    ):
+        out = process_telegram_update({"message": msg}, lambda m, s: pytest.fail("LLM"))
+    assert out["study_material"] and gfp.call_args.args[1] == "big"
+    assert "anotacao" in out["response"]
+
+
+def test_unsupported_document_is_refused_without_download(mat_env):
+    out, send, dl = _run_material(_doc_update(name="run.exe"))
+    assert not dl.called and "tipo não suportado" in send.call_args.args[0]
+
+
+def test_big_document_is_refused_without_download(mat_env):
+    out, send, dl = _run_material(_doc_update(name="a.pdf", size=25 * 1024 * 1024))
+    assert not dl.called and "20 MB" in send.call_args.args[0]
+
+
+@pytest.mark.parametrize("update", [
+    _doc_update(name="a.pdf", forward_origin={"type": "user"}),
+    _doc_update(name="a.pdf", sender=999),
+    _doc_update(name="a.pdf", chat=555),
+])
+def test_material_from_forwarded_stranger_or_wrong_chat_does_nothing(mat_env, update):
+    fdb, root = mat_env
+    out, send, dl = _run_material(update)
+    assert not dl.called and not send.called and not out.get("study_material")
+    assert not fdb.pending and not root.exists()
+
+
+def test_material_without_sender_fails_closed(mat_env):
+    upd = _doc_update(name="a.pdf")
+    del upd["message"]["from"]
+    out, send, dl = _run_material(upd)
+    assert not dl.called and out.get("skipped")
+
+
+def test_album_files_each_get_their_own_confirmation(mat_env):
+    fdb, _ = mat_env
+    for fid in ("A", "B"):
+        upd = _doc_update(name=f"{fid}.pdf", media_group_id="g1")
+        upd["message"]["document"]["file_id"] = fid
+        _run_material(upd, data=PDF + fid.encode())
+    assert len([p for p in fdb.pending.values() if p["kind"] == "study_material"]) == 2
+
+
+def test_sixth_file_in_a_minute_is_throttled_without_download(mat_env):
+    fdb, _ = mat_env
+    for i in range(5):
+        _run_material(_doc_update(name=f"{i}.pdf"), data=PDF + bytes([i]))
+    out, send, dl = _run_material(_doc_update(name="6.pdf"), data=PDF + b"z")
+    assert out["throttled"] and not dl.called and "por minuto" in send.call_args.args[0]
+
+
+def test_fourth_album_file_is_refused_without_download(mat_env):
+    for i in range(3):
+        upd = _doc_update(name=f"{i}.pdf", media_group_id="g")
+        _run_material(upd, data=PDF + bytes([i]))
+    out, send, dl = _run_material(_doc_update(name="x.pdf", media_group_id="g"), data=PDF + b"z")
+    assert out["throttled"] and not dl.called and "3 por álbum" in send.call_args.args[0]
+
+
+def test_material_confirm_tap_acks_before_downloading(mat_env):
+    fdb, root = mat_env
+    _, send, _ = _run_material(_doc_update(name="slides.pdf"))
+    yes = send.call_args.kwargs["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    order: list = []
+    with (
+        patch("services.telegram_notify.answer_callback", side_effect=lambda *a: order.append("ack")) as ans,
+        patch("services.telegram_notify.edit_message_text"),
+        patch("services.telegram_poller.get_file_path", return_value="p/x"),
+        patch("services.telegram_poller.download_file",
+              side_effect=lambda *a: order.append("dl") or PDF),
+    ):
+        process_telegram_update(_tap_update(yes), lambda m, s: {})
+    assert order == ["ack", "dl"] and ans.call_count == 1 and ans.call_args.args[1] == "Gravando…"

@@ -1687,6 +1687,24 @@ def test_study_pending_is_single_use():
         _cleanup_study(pend=[pid])
 
 
+def test_study_pending_accept_filters_by_kind_and_step_without_burning_it():
+    import db
+
+    pub = _pending()
+    pick = "t" + _uid()
+    db.create_study_pending(pick, "study_material", {"step": "pick", "options": []}, "42", 3600)
+    try:
+        assert db.consume_study_pending(pub, "42", ["study_material:pick"]) is None
+        assert db.consume_study_pending(pick, "42", ["study_material:confirm"]) is None
+        assert db.consume_study_pending(pick, "42", ["study_publish:"]) is None
+        got = db.consume_study_pending(pub, "42", ["study_publish:", "study_remove:"])
+        assert got and got["kind"] == "study_publish"  # still valid after the wrong tries
+        assert db.consume_study_pending(pick, "42", ["study_material:pick"])["kind"] == "study_material"
+        assert db.consume_study_pending(pick, "42", ["study_material:pick"]) is None
+    finally:
+        _cleanup_study(pend=[pub, pick])
+
+
 def test_study_pending_wrong_chat_fails_and_does_not_burn_it():
     import db
 

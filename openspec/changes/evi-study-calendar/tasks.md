@@ -22,7 +22,7 @@
 
 ## 2. Material
 
-- [ ] 2.1 Documento/foto do Telegram: download (≤ 20 MB), hash, associação à aula pela grade/legenda, confirmação com botões, gravação em `watched_folders/estudos/...`
+- [x] 2.1 Documento/foto do Telegram: download (≤ 20 MB), hash, associação à aula pela grade/legenda, confirmação com botões, gravação em `watched_folders/estudos/...`
   - SCN-STUDY-04, SCN-STUDY-05
   - Files: `agent/services/telegram_handler.py`, `agent/services/study.py`, `agent/services/telegram_poller.py`, `tests/unit/test_study.py`, `tests/unit/test_telegram_handler.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_study.py tests/unit/test_telegram_handler.py -q`
