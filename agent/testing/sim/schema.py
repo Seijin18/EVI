@@ -34,7 +34,7 @@ VOICE_STEPS = ("telegram_voice", "whatsapp_control_voice", "whatsapp_contact_voi
 AUDIO_FIXTURE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")  # name inside tests/fixtures/audio/
 JOBS = ("heartbeat", "daily-summary", "briefing", "briefing-evening", "contact-learn", "contact-names-sync", "probe")
 # agent tables a scenario may inspect via expect.postgres (never free-form SQL)
-PG_TABLES = ("pending_commitments", "whatsapp_contacts", "messages", "session_tool_snapshots", "turn_log", "probe_log", "reminders", "reminder_fires", "wa_conversation_state", "briefing_log", "awaiting_dismissed", "scheduled_tasks")
+PG_TABLES = ("pending_commitments", "whatsapp_contacts", "messages", "session_tool_snapshots", "turn_log", "probe_log", "reminders", "reminder_fires", "wa_conversation_state", "briefing_log", "awaiting_dismissed", "scheduled_tasks", "contact_policy")
 
 TOP_KEYS = {"id", "title", "tags", "source", "clock", "seed", "steps", "judge", "description"}
 STEP_KEYS = set(STEP_TYPES) | {"expect", "judge"}
@@ -50,6 +50,7 @@ EXPECT_KEYS = {
     "outbound_to_third_parties",
     "media_requests",
     "evolution_requests",
+    "webhook_log",
     "postgres",
     "max_latency_s",
     "no_reply",
@@ -62,10 +63,12 @@ EXPECT_KEYS = {
     "job_response_matches",
     "judge",
 }
+WEBHOOK_LOG_KEYS = {"step", "reason", "count"}
 EVOLUTION_ENDPOINTS = ("chat/findMessages", "chat/findChats", "chat/findContacts", "chat/fetchProfile", "chat/getBase64FromMediaMessage", "message/sendText")
 DEFAULT_NO_REPLY_WINDOW_S = 15
 TELEGRAM_MESSAGE_KEYS = {"parse_mode", "valid_html", "matches", "not_matches", "max_lines", "has_keyboard", "callback_data_matches", "callback_data_max_bytes"}
-TAP_KEYS = {"item", "action", "from_chat", "briefing"}
+TAP_KEYS = {"item", "action", "from_chat", "briefing", "policy"}
+POLICY_TAPS = ("ok", "cancel")  # ✅ / ✖ on the latest contact-policy confirmation (p1: buttons)
 TAP_ACTIONS = ("ok", "no", "up", "dn", "rm")
 HTML_TAGS = ("b", "i", "code")  # the only tags a valid_html message may use
 CALENDAR_KEYS = {"created", "count"}
@@ -205,6 +208,13 @@ def _validate_expect(exp: Any, path: str, where: str, step_type: str = "") -> di
             k in EVOLUTION_ENDPOINTS and isinstance(v, int) and not isinstance(v, bool) and v >= 0 for k, v in er.items()
         ):
             raise _err(path, f"{where}.evolution_requests", f"must map endpoints {EVOLUTION_ENDPOINTS} to expected request counts (>= 0) made during the step")
+    if "webhook_log" in exp:
+        wl = exp["webhook_log"]
+        if not isinstance(wl, dict):
+            raise _err(path, f"{where}.webhook_log", "must be a mapping {step, reason?, count}")
+        _check_keys(wl, WEBHOOK_LOG_KEYS, path, f"{where}.webhook_log")
+        if not isinstance(wl.get("step"), str) or not isinstance(wl.get("count"), int) or isinstance(wl.get("count"), bool) or wl["count"] < 0:
+            raise _err(path, f"{where}.webhook_log", "needs 'step' (string) and 'count' (>= 0): log entries added during the step")
     if "messages_min" in exp and (not isinstance(exp["messages_min"], int) or isinstance(exp["messages_min"], bool) or exp["messages_min"] < 1):
         raise _err(path, f"{where}.messages_min", "must be a positive integer (messages to wait for in this step)")
     if "telegram_sent_count_matching" in exp:
@@ -335,7 +345,11 @@ def parse_scenario(data: Any, path: str = "<memory>") -> Scenario:
             raise _err(path, f"{where}.{kind}", "must be a string")
         elif kind == "telegram_tap":
             _check_keys(value, TAP_KEYS, path, f"{where}.{kind}")
-            if value.get("action") not in TAP_ACTIONS:
+            if "policy" in value:
+                if value["policy"] not in POLICY_TAPS or set(value) - {"policy", "from_chat"}:
+                    raise _err(path, f"{where}.{kind}.policy", f"must be one of {POLICY_TAPS}, alone or with from_chat")
+                value.setdefault("action", "policy")
+            elif value.get("action") not in TAP_ACTIONS:
                 raise _err(path, f"{where}.{kind}.action", f"must be one of {TAP_ACTIONS}")
             item = value.get("item")
             if value["action"] in ("ok", "no", "rm") and (not isinstance(item, int) or isinstance(item, bool) or item < 1):
@@ -646,6 +660,11 @@ def eval_expect(exp: dict, obs: dict) -> list[str]:
         for endpoint, want in exp["evolution_requests"].items():
             if got.get(endpoint, 0) != want:
                 fails.append(f"evolution_requests {endpoint}: expected {want} got {got.get(endpoint, 0)} during the step")
+    if "webhook_log" in exp:
+        want = exp["webhook_log"]
+        got_n = int(obs.get("webhook_log_count") or 0)
+        if got_n != want["count"]:
+            fails.append(f"webhook_log {want['step']}/{want.get('reason', '*')}: expected {want['count']} got {got_n} during the step")
     if "outbound_to_third_parties" in exp:
         n = count_third_party_outbound(
             obs.get("evolution_sent") or [],

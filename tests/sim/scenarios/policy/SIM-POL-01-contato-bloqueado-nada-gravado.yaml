@@ -1,0 +1,66 @@
+id: SIM-POL-01
+title: Política de contato - "para de ler Bruno" + ✅ não grava mais nada dele; ✖ na limpeza mantém os dados; "volta a ler" + ✅ ingere de novo (SCN-POL-01, SCN-POL-04)
+tags: [policy]
+source: synthetic
+clock: D0 09:00
+steps:
+  # Bruno is read by default (no policy row): his first message is ingested
+  - whatsapp_contact: {text: "consegue me mandar o contrato até quinta?", jid: "5511955550812@s.whatsapp.net", push_name: "Bruno Exemplo"}
+    expect:
+      postgres:
+        - {table: wa_conversation_state, count: 1, within_s: 10}
+        - {table: contact_policy, count: 0}
+      outbound_to_third_parties: 0
+  # deterministic command: confirmation names the contact and number, nothing changes before the ✅
+  - telegram: "para de ler Bruno"
+    expect:
+      reply_within_s: 30
+      reply_matches: "(?s)Parar de ler.*Bruno Exemplo.*95555-0812.*✅"
+      telegram_message: {has_keyboard: true, callback_data_matches: "p1:[yn]:[\\w-]+", callback_data_max_bytes: 64}
+      tools_not_called: [get_contact_info]
+      postgres:
+        - {table: contact_policy, count: 0}
+  - telegram_tap: {policy: ok}
+    expect:
+      reply_within_s: 30
+      reply_matches: "parei de ler"
+      postgres:
+        - {table: contact_policy, where: {jid: "5511955550812@s.whatsapp.net", ingest: false}, count: 1}
+  # the follow-up offers to erase what is stored; ✖ keeps the data
+  - telegram_tap: {policy: cancel}
+    expect:
+      reply_within_s: 30
+      postgres:
+        - {table: wa_conversation_state, count: 1}
+        - {table: contact_policy, where: {ingest: false, purged_at: null}, count: 1}
+  # blocked: the webhook drops the message, nothing is stored and nothing is sent
+  - clock: +1h
+  - whatsapp_contact: {text: "e aí, pode me mandar o contrato hoje?", jid: "5511955550812@s.whatsapp.net", push_name: "Bruno Exemplo"}
+    expect:
+      postgres:
+        - {table: wa_conversation_state, count: 1}
+        - {table: pending_commitments, count: 1}
+        - {table: wa_conversation_state, where: {last_in_preview: {contains: "hoje"}}, count: 0}
+      webhook_log: {step: drop, reason: policy, count: 1}
+      calendar: {count: 0}
+      tasks: {count: 0}
+      outbound_to_third_parties: 0
+  - telegram: "volta a ler Bruno"
+    expect:
+      reply_within_s: 30
+      reply_matches: "(?s)Voltar a ler.*Bruno Exemplo.*95555-0812"
+      telegram_message: {has_keyboard: true}
+  - telegram_tap: {policy: ok}
+    expect:
+      reply_within_s: 30
+      reply_matches: "voltei a ler"
+      postgres:
+        - {table: contact_policy, where: {ingest: true}, count: 1}
+  # read again: a new message from Bruno is ingested normally
+  - clock: +1h
+  - whatsapp_contact: {text: "consegue me mandar o contrato amanhã cedo?", jid: "5511955550812@s.whatsapp.net", push_name: "Bruno Exemplo"}
+    expect:
+      postgres:
+        - {table: wa_conversation_state, where: {last_in_preview: {contains: "amanhã cedo"}}, count: 1, within_s: 10}
+      outbound_to_third_parties: 0
+      webhook_log: {step: ingest, count: 1}

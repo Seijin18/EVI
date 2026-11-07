@@ -370,3 +370,25 @@ def test_eval_telegram_keyboard():
     assert schema.eval_expect(exp, {"telegram_keyboard": "👍 ✓ | 👎"}) == []
     assert any("not_contains" in f for f in schema.eval_expect(exp, {"telegram_keyboard": "1 ✅ | 1 ✖\n👍"}))
     assert any("no tapped" in f for f in schema.eval_expect(exp, {}))
+
+
+def test_telegram_tap_policy_validation():
+    s = parse_scenario(_scn(steps=[
+        {"telegram_tap": {"policy": "ok"}},
+        {"telegram_tap": {"policy": "cancel", "from_chat": 4242}},
+    ]))
+    assert [st.type for st in s.steps] == ["telegram_tap"] * 2
+    for bad in ({"policy": "yes"}, {"policy": "ok", "item": 1}, {"policy": "ok", "action": "up"}):
+        with pytest.raises(ScenarioError):
+            parse_scenario(_scn(steps=[{"telegram_tap": bad}]))
+
+
+def test_webhook_log_expectation():
+    ok = parse_scenario(_scn(steps=[{"whatsapp_contact": "oi", "expect": {"webhook_log": {"step": "drop", "reason": "policy", "count": 1}}}]))
+    assert ok.steps[0].expect["webhook_log"]["count"] == 1
+    for bad in ({"step": "drop"}, {"count": 1}, {"step": "drop", "count": -1}, {"step": "drop", "count": 1, "x": 1}):
+        with pytest.raises(ScenarioError):
+            parse_scenario(_scn(steps=[{"whatsapp_contact": "oi", "expect": {"webhook_log": bad}}]))
+    exp = {"webhook_log": {"step": "drop", "reason": "policy", "count": 1}}
+    assert schema.eval_expect(exp, {"webhook_log_count": 1}) == []
+    assert any("webhook_log" in f for f in schema.eval_expect(exp, {"webhook_log_count": 0}))

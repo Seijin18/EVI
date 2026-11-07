@@ -315,6 +315,16 @@ def _tap_button(ctx: Ctx, tap: dict) -> tuple[dict | None, str | None]:
 
     The data is looked up in the recorded ``reply_markup`` by label (never built here), so
     the scenario exercises exactly what the agent put on the keyboard."""
+    if tap.get("policy"):  # latest contact-policy confirmation: its own p1:y|n:<id> button
+        want_pfx = "p1:y:" if tap["policy"] == "ok" else "p1:n:"
+        pol = [m for m in _telegram_user_sent(ctx) if any(str(b.get("callback_data") or "").startswith("p1:") for row in (m.get("reply_markup") or {}).get("inline_keyboard", []) for b in row)]
+        if not pol:
+            return None, None
+        for row in pol[-1]["reply_markup"]["inline_keyboard"]:
+            for b in row:
+                if str(b.get("callback_data") or "").startswith(want_pfx):
+                    return pol[-1], b["callback_data"]
+        return pol[-1], None
     mine = [m for m in _telegram_user_sent(ctx) if any(b.get("callback_data") for row in (m.get("reply_markup") or {}).get("inline_keyboard", []) for b in row)]
     if not mine:
         return None, None
@@ -388,6 +398,26 @@ def _voice_webhook(ctx: Ctx, jid: str, v: dict, *, push_name: str = "Sim") -> No
     ctx.agent("POST", "/webhooks/evolution", payload)
 
 
+WEBHOOK_LOG = "/tmp/evi-sim-logs/evolution_webhook.jsonl"  # inside the agent-api container (sim env)
+
+
+def webhook_log_count(ctx: Ctx, want: dict) -> int:
+    """Webhook-log entries (text-free trace) matching ``step`` and, if given, ``reason``."""
+    try:
+        raw = ctx.exec("agent-api", "sh", "-c", f"cat '{WEBHOOK_LOG}' 2>/dev/null || true")
+    except RuntimeError:
+        return 0
+    n = 0
+    for line in raw.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get("step") == want["step"] and ("reason" not in want or row.get("reason") == want["reason"]):
+            n += 1
+    return n
+
+
 def run_step(ctx: Ctx, scn: Scenario, idx: int, step: Step) -> StepResult:
     sr = StepResult(idx, step.type)
     exp = step.expect
@@ -398,6 +428,7 @@ def run_step(ctx: Ctx, scn: Scenario, idx: int, step: Step) -> StepResult:
     t0 = time.monotonic()
     sent_base = len(_telegram_user_sent(ctx)) if "telegram_message" in exp else 0
     evo_base = dict((ctx.fakes("GET", "/_sim/state") or {}).get("evolution_requests") or {}) if "evolution_requests" in exp else {}
+    wl_base = webhook_log_count(ctx, exp["webhook_log"]) if "webhook_log" in exp else 0
     if step.type == "telegram":
         base = len(_telegram_replies(ctx))
         ctx.fakes("POST", "/_sim/telegram/updates", {"text": step.value})
@@ -497,6 +528,8 @@ def run_step(ctx: Ctx, scn: Scenario, idx: int, step: Step) -> StepResult:
         if "evolution_requests" in exp:
             now = (ctx.fakes("GET", "/_sim/state") or {}).get("evolution_requests") or {}
             step_obs["evolution_requests"] = {k: v - evo_base.get(k, 0) for k, v in now.items()}
+        if "webhook_log" in exp:
+            step_obs["webhook_log_count"] = webhook_log_count(ctx, exp["webhook_log"]) - wl_base
         sr.failures = schema.eval_expect(exp, observe(ctx, step_obs, exp))
     return sr
 

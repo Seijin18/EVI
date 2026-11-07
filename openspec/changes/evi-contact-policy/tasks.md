@@ -44,7 +44,7 @@
   - Files: `docs/security/threat-model.md`, `docs/security/findings.md`
   - Verify: `./scripts/evi-security-scan`
 
-- [ ] 3.3 Cenários `SIM-POL-01` (contato bloqueado → nada gravado; volta a ler → grava) e `SIM-POL-02` (grupo descartado por padrão; liberado → ingerido)
+- [x] 3.3 Cenários `SIM-POL-01` (contato bloqueado → nada gravado; volta a ler → grava) e `SIM-POL-02` (grupo descartado por padrão; liberado → ingerido)
   - SCN-POL-01, SCN-POL-02, SCN-POL-04
   - Files: `tests/sim/scenarios/policy/`, `tests/sim/cassettes/`, `docs/testing.md`
   - Verify: `./scripts/evi-sim run --tag policy --repeat 3 --llm fill` e `./scripts/evi-sim run --tag critical --llm replay`

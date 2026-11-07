@@ -1,0 +1,42 @@
+id: SIM-POL-02
+title: Política de contato - grupo sem linha é descartado; "libera o grupo" + ✅ passa a ingerir as mensagens dele (SCN-POL-02, SCN-POL-04)
+tags: [policy]
+source: synthetic
+clock: D0 09:00
+seed:
+  evolution:
+    chats:
+      - {remoteJid: "120363000000000001@g.us", name: "Família Exemplo"}
+steps:
+  # no policy row: the group default is "do not read" -> dropped, nothing stored
+  - whatsapp_contact: {text: "Pessoal, churrasco amanhã às 13h na casa do Beltrano", group: true, jid: "5511955550004@s.whatsapp.net", push_name: "Membro Teste"}
+    expect:
+      postgres:
+        - {table: pending_commitments, count: 0}
+        - {table: wa_conversation_state, count: 0}
+        - {table: contact_policy, count: 0}
+      webhook_log: {step: drop, reason: policy, count: 1}
+      calendar: {count: 0}
+      tasks: {count: 0}
+      outbound_to_third_parties: 0
+  - telegram: "libera o grupo Família Exemplo"
+    expect:
+      reply_within_s: 30
+      reply_matches: "(?s)Liberar a leitura do grupo.*Família Exemplo.*✅"
+      telegram_message: {has_keyboard: true}
+      postgres:
+        - {table: contact_policy, count: 0}
+  - telegram_tap: {policy: ok}
+    expect:
+      reply_within_s: 30
+      reply_matches: "liberei a leitura do grupo"
+      postgres:
+        - {table: contact_policy, where: {jid: "120363000000000001@g.us", kind: group, ingest: true}, count: 1}
+  # released: the next message of the group is ingested
+  - clock: +1h
+  - whatsapp_contact: {text: "Pessoal, churrasco amanhã às 13h na casa do Beltrano", group: true, jid: "5511955550004@s.whatsapp.net", push_name: "Membro Teste"}
+    expect:
+      postgres:
+        - {table: pending_commitments, count: 0}
+      webhook_log: {step: ingest, count: 1}
+      outbound_to_third_parties: 0
