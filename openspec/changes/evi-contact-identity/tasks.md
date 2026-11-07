@@ -22,7 +22,7 @@
   - SCN-CID-05, SCN-CID-06
   - Files: `agent/services/contact_registry.py`, `agent/services/contact_filesystem.py`, `agent/services/contact_policy.py`, `agent/tools/contact_tool.py`, `tests/unit/test_contact_tool.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_contact_tool.py tests/unit/test_contact_lookup_fixes.py -q`
-- [ ] 3.2 Duplicados (`dup_of`): `/contatos duplicados`, escolha numerada e fusão confirmada pelo botão `p1:` (ação `merge_contacts`), política mais restritiva vence
+- [x] 3.2 Duplicados (`dup_of`): `/contatos duplicados`, escolha numerada e fusão confirmada pelo botão `p1:` (ação `merge_contacts`), política mais restritiva vence
   - SCN-CID-07
   - Files: `agent/services/contact_identity.py`, `agent/services/contact_policy.py`, `agent/services/chat_commands.py`, `agent/services/telegram_handler.py`, `tests/unit/test_contact_identity.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_contact_identity.py -q`

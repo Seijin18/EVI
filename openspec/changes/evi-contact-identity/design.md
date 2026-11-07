@@ -43,3 +43,10 @@ Conferido contra o código depois de arquivar `evi-contact-policy`; as decisões
   fusão, mas a política segue bloqueando a leitura.
 - `kind`/`phone_e164`/`name_norm`/`dup_of` entram em `upsert_whatsapp_contact` (db.py), que hoje não os recebe.
 - `collect_known_contacts` continua sendo o ponto de leitura (já em lote); só passa a ler as colunas novas.
+- **Caches por processo**: o EVI roda com um único worker uvicorn (ver `agent/Dockerfile`). Os caches em memória
+  (política `contact_policy._cache`, alias `contact_identity._map_cache`) são invalidados na própria fusão; em
+  processos extras o TTL de 60 s é o limite de defasagem (falha de banco: 5 s).
+- **Fusão e disco**: a parte de diretório (idempotente) roda **antes** da transação SQL — falha ali aborta sem
+  tocar no banco; depois do SQL o diretório do descartado é renomeado para `<dir>.merged-<ts>`, backup
+  transitório que o **purge também remove**. `canonical_jid` segue até 3 saltos (guarda de ciclo) e lê a tabela de
+  alias inteira por TTL (uma consulta). JID que já é alias de outro não recria linha em `whatsapp_contacts`.

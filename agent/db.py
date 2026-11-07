@@ -845,6 +845,15 @@ def _phone_holder(cur, jid: str, e164: str | None) -> str | None:
     return row[0] if row else None
 
 
+def _is_merged_alias(cur, jid: str) -> bool:
+    """True when a non-``@lid`` JID is an alias of another JID (``merge_contacts`` left it
+    behind): its contact row must not be recreated. ``@lid`` rows are unaffected."""
+    if jid.endswith("@lid"):
+        return False
+    cur.execute("SELECT 1 FROM wa_jid_alias WHERE lid = %s AND phone_jid <> lid", (jid,))
+    return cur.fetchone() is not None
+
+
 def upsert_whatsapp_contact(
     jid: str,
     *,
@@ -870,6 +879,8 @@ def upsert_whatsapp_contact(
 
     with _conn() as conn:
         with conn.cursor() as cur:
+            if _is_merged_alias(cur, jid):
+                return False  # a JID folded into another contact never gets its row back
             # Atomic against concurrent writers (webhook vs tick loops): a bare
             # SELECT-then-INSERT lost the pushName label on a duplicate-key race, and
             # SELECT-then-UPDATE overwrote it with a stale NULL.
@@ -988,8 +999,15 @@ def bulk_touch_whatsapp_labels(items: List[tuple[str, str]]) -> int:
                             (e164s,),
                         )
                         holders = {p: j for p, j in cur.fetchall()}
+                    cur.execute(
+                        "SELECT lid FROM wa_jid_alias WHERE lid = ANY(%s) AND phone_jid <> lid AND lid NOT LIKE '%%@lid'",
+                        ([jid for jid, _ in rows],),
+                    )
+                    merged_away = {r[0] for r in cur.fetchall()}  # folded into another contact: no row
                     batch: list[tuple] = []
                     for jid, label in rows:
+                        if jid in merged_away:
+                            continue
                         kind, e164, name_norm = idents[jid]
                         dup_of = None
                         if e164:
@@ -999,6 +1017,9 @@ def bulk_touch_whatsapp_labels(items: List[tuple[str, str]]) -> int:
                             else:
                                 holders[e164] = jid
                         batch.append((jid, label, kind, e164, name_norm, dup_of))
+                    if not batch:
+                        conn.commit()
+                        return 0
                     execute_values(
                         cur,
                         """
@@ -2427,6 +2448,42 @@ def list_states() -> List[Dict[str, Any]]:
             return [dict(r) for r in cur.fetchall()]
 
 
+def _merge_state_cur(cur, src_jid: str, dst_jid: str) -> bool:
+    """Fold wa_conversation_state ``src_jid`` into ``dst_jid`` inside the caller's transaction."""
+    cur.execute(
+        "SELECT last_in_at, last_in_preview, last_in_id, last_out_at, acknowledged_at, last_out_preview "
+        "FROM wa_conversation_state WHERE jid = %s FOR UPDATE",
+        (src_jid,),
+    )
+    src = cur.fetchone()
+    if not src:
+        return False
+    t = "wa_conversation_state"
+    cur.execute(
+        f"INSERT INTO {t} "  # noqa: S608 — `t` is the module-local constant table name; values are bound params
+        "(jid, last_in_at, last_in_preview, last_in_id, last_out_at, acknowledged_at, last_out_preview) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (jid) DO UPDATE SET "
+        f"last_out_preview = CASE WHEN EXCLUDED.last_out_at IS NOT NULL AND "
+        f"({t}.last_out_at IS NULL OR EXCLUDED.last_out_at > {t}.last_out_at) "
+        f"THEN COALESCE(EXCLUDED.last_out_preview, {t}.last_out_preview) "
+        f"ELSE COALESCE({t}.last_out_preview, EXCLUDED.last_out_preview) END, "
+        f"last_in_preview = CASE WHEN EXCLUDED.last_in_at IS NOT NULL AND "
+        f"({t}.last_in_at IS NULL OR EXCLUDED.last_in_at > {t}.last_in_at) "
+        f"THEN EXCLUDED.last_in_preview ELSE {t}.last_in_preview END, "
+        f"last_in_id = CASE WHEN EXCLUDED.last_in_at IS NOT NULL AND "
+        f"({t}.last_in_at IS NULL OR EXCLUDED.last_in_at > {t}.last_in_at) "
+        f"THEN EXCLUDED.last_in_id ELSE {t}.last_in_id END, "
+        f"last_in_at = GREATEST({t}.last_in_at, EXCLUDED.last_in_at), "
+        f"last_out_at = GREATEST({t}.last_out_at, EXCLUDED.last_out_at), "
+        f"acknowledged_at = GREATEST({t}.acknowledged_at, EXCLUDED.acknowledged_at), "
+        "updated_at = now()",
+        (dst_jid, *src),
+    )
+    cur.execute("DELETE FROM wa_conversation_state WHERE jid = %s", (src_jid,))
+    return True
+
+
 def merge_conversation_state(src_jid: str, dst_jid: str) -> bool:
     """Fold the ``src_jid`` row into ``dst_jid`` (later timestamps win) and drop src.
 
@@ -2439,39 +2496,9 @@ def merge_conversation_state(src_jid: str, dst_jid: str) -> bool:
         return False
     with _conn() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                "SELECT last_in_at, last_in_preview, last_in_id, last_out_at, acknowledged_at, last_out_preview "
-                "FROM wa_conversation_state WHERE jid = %s FOR UPDATE",
-                (src_jid,),
-            )
-            src = cur.fetchone()
-            if not src:
-                return False
-            t = "wa_conversation_state"
-            cur.execute(
-                f"INSERT INTO {t} "  # noqa: S608 — `t` is the module-local constant table name; values are bound params
-                "(jid, last_in_at, last_in_preview, last_in_id, last_out_at, acknowledged_at, last_out_preview) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s) "
-                "ON CONFLICT (jid) DO UPDATE SET "
-                f"last_out_preview = CASE WHEN EXCLUDED.last_out_at IS NOT NULL AND "
-                f"({t}.last_out_at IS NULL OR EXCLUDED.last_out_at > {t}.last_out_at) "
-                f"THEN COALESCE(EXCLUDED.last_out_preview, {t}.last_out_preview) "
-                f"ELSE COALESCE({t}.last_out_preview, EXCLUDED.last_out_preview) END, "
-                f"last_in_preview = CASE WHEN EXCLUDED.last_in_at IS NOT NULL AND "
-                f"({t}.last_in_at IS NULL OR EXCLUDED.last_in_at > {t}.last_in_at) "
-                f"THEN EXCLUDED.last_in_preview ELSE {t}.last_in_preview END, "
-                f"last_in_id = CASE WHEN EXCLUDED.last_in_at IS NOT NULL AND "
-                f"({t}.last_in_at IS NULL OR EXCLUDED.last_in_at > {t}.last_in_at) "
-                f"THEN EXCLUDED.last_in_id ELSE {t}.last_in_id END, "
-                f"last_in_at = GREATEST({t}.last_in_at, EXCLUDED.last_in_at), "
-                f"last_out_at = GREATEST({t}.last_out_at, EXCLUDED.last_out_at), "
-                f"acknowledged_at = GREATEST({t}.acknowledged_at, EXCLUDED.acknowledged_at), "
-                "updated_at = now()",
-                (dst_jid, *src),
-            )
-            cur.execute("DELETE FROM wa_conversation_state WHERE jid = %s", (src_jid,))
+            merged = _merge_state_cur(cur, src_jid, dst_jid)
         conn.commit()
-    return True
+    return merged
 
 
 def list_awaiting_candidates(now, min_age, max_age, limit: int = 200) -> List[Dict[str, Any]]:
@@ -2641,6 +2668,139 @@ def list_lids_for_phone(phone_jid: str) -> List[str]:
         with conn.cursor() as cur:
             cur.execute("SELECT lid FROM wa_jid_alias WHERE phone_jid = %s", (phone_jid,))
             return [r[0] for r in cur.fetchall()]
+
+
+def list_dup_pairs(limit: int = 200) -> List[Dict[str, Any]]:
+    """Duplicate pairs: every person row with ``dup_of`` set that still has its canonical row.
+    Each item is ``{"keep": {jid, label, kind}, "drop": {...}}`` (keep = canonical row,
+    drop = the duplicate), newest duplicate first."""
+    with _conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                "SELECT d.jid AS d_jid, d.display_name AS d_name, d.whatsapp_label AS d_label, d.kind AS d_kind, "
+                "k.jid AS k_jid, k.display_name AS k_name, k.whatsapp_label AS k_label, k.kind AS k_kind "
+                "FROM whatsapp_contacts d JOIN whatsapp_contacts k ON k.jid = d.dup_of "
+                "WHERE d.dup_of IS NOT NULL AND d.jid <> k.jid "
+                "AND COALESCE(d.kind, '') <> 'group' AND COALESCE(k.kind, '') <> 'group' "
+                "AND NOT EXISTS (SELECT 1 FROM wa_jid_alias a WHERE a.lid = d.jid AND a.phone_jid = k.jid) "
+                "ORDER BY d.updated_at DESC NULLS LAST, d.jid LIMIT %s",
+                (limit,),
+            )
+            rows = cur.fetchall()
+    return [
+        {
+            "keep": {"jid": r["k_jid"], "label": (r["k_name"] or r["k_label"] or ""), "kind": r["k_kind"]},
+            "drop": {"jid": r["d_jid"], "label": (r["d_name"] or r["d_label"] or ""), "kind": r["d_kind"]},
+        }
+        for r in rows
+    ]
+
+
+def merge_contact_rows(keep_jid: str, drop_jid: str) -> Dict[str, Any]:
+    """Fold the duplicate contact ``drop_jid`` into ``keep_jid`` in ONE transaction.
+
+    Both ``whatsapp_contacts`` rows are locked (FOR UPDATE, jid order) together with the two
+    policy rows; the pair must still be a duplicate (``drop.dup_of == keep``), neither a
+    group, and neither an alias of something else, otherwise nothing changes and
+    ``{"status": "changed"}`` is returned. Moves wa_conversation_state (later timestamps win),
+    pending_commitments.source_chat and awaiting_dismissed to keep; folds contact_policy by
+    the ``merge_alias`` rule (most restrictive wins, missing row = allowed, ``purged_at`` =
+    latest) and removes drop's; keep's aliases are the union (drop's names included), notes
+    are concatenated, and keep's name is never changed unless it has none and drop's
+    ``name_source`` is exactly 'user' (then keep inherits it). The drop row is DELETED; ``wa_jid_alias`` maps
+    drop -> keep (the ``lid`` column holds any non-canonical JID; aliases that pointed at drop
+    are repointed to keep). Any exception rolls the whole thing back."""
+    first, second = sorted((keep_jid, drop_jid))
+    moved: Dict[str, int] = {}
+    with _conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                "SELECT * FROM whatsapp_contacts WHERE jid IN (%s, %s) ORDER BY jid FOR UPDATE",
+                (first, second),
+            )
+            rows = {r["jid"]: dict(r) for r in cur.fetchall()}
+            keep, drop = rows.get(keep_jid), rows.get(drop_jid)
+            if (
+                not keep or not drop or keep_jid == drop_jid
+                or drop.get("dup_of") != keep_jid
+                or "group" in (keep.get("kind"), drop.get("kind"))
+            ):
+                conn.rollback()
+                return {"status": "changed"}
+            cur.execute("SELECT lid, phone_jid FROM wa_jid_alias WHERE lid IN (%s, %s)", (keep_jid, drop_jid))
+            al = {r["lid"]: r["phone_jid"] for r in cur.fetchall()}
+            if keep_jid in al or al.get(drop_jid, keep_jid) != keep_jid:
+                conn.rollback()
+                return {"status": "changed"}
+            cur.execute(
+                "SELECT * FROM contact_policy WHERE jid IN (%s, %s) ORDER BY jid FOR UPDATE",
+                (first, second),
+            )
+            pol = {r["jid"]: dict(r) for r in cur.fetchall()}
+            # --- whatsapp_contacts ---
+            names = [keep.get("display_name"), keep.get("whatsapp_label")]
+            aliases = list(keep.get("aliases") or [])
+            for extra in [*(drop.get("aliases") or []), drop.get("display_name"), drop.get("whatsapp_label")]:
+                if extra and extra not in aliases and extra not in names:
+                    aliases.append(extra)
+            kn, dn = (keep.get("notes") or "").strip(), (drop.get("notes") or "").strip()
+            notes = kn if not dn or dn == kn else (f"{kn}\n{dn}" if kn else dn)
+            display, source = keep.get("display_name"), keep.get("name_source")
+            if not (display or "").strip() and (drop.get("display_name") or "").strip() and (
+                drop.get("name_source") == "user"  # NULL does not count as the user's
+            ):
+                display, source = drop["display_name"], "user"
+            cur.execute(
+                "UPDATE whatsapp_contacts SET aliases = %s::jsonb, notes = %s, display_name = %s, name_source = %s, "
+                "whatsapp_label = COALESCE(whatsapp_label, %s), phone = COALESCE(phone, %s), updated_at = now() "
+                "WHERE jid = %s",
+                (json.dumps(aliases), notes or None, display, source, drop.get("whatsapp_label"),
+                 drop.get("phone"), keep_jid),
+            )
+            cur.execute("UPDATE whatsapp_contacts SET dup_of = %s WHERE dup_of = %s AND jid <> %s",
+                        (keep_jid, drop_jid, keep_jid))
+            cur.execute("DELETE FROM whatsapp_contacts WHERE jid = %s", (drop_jid,))
+            # --- conversation state, commitments, dismissals ---
+            with conn.cursor() as plain:  # same transaction; the helper unpacks a tuple row
+                moved["wa_conversation_state"] = int(_merge_state_cur(plain, drop_jid, keep_jid))
+            cur.execute("UPDATE pending_commitments SET source_chat = %s WHERE source_chat = %s",
+                        (keep_jid, drop_jid))
+            moved["pending_commitments"] = cur.rowcount
+            cur.execute(
+                "INSERT INTO awaiting_dismissed (jid, out_at, created_at) "
+                "SELECT %s, out_at, created_at FROM awaiting_dismissed WHERE jid = %s "
+                "ON CONFLICT (jid, out_at) DO NOTHING",
+                (keep_jid, drop_jid),
+            )
+            cur.execute("DELETE FROM awaiting_dismissed WHERE jid = %s", (drop_jid,))
+            moved["awaiting_dismissed"] = cur.rowcount
+            # --- policy: most restrictive wins ---
+            moved["contact_policy"] = 0
+            if drop_jid in pol:
+                kp, dp = pol.get(keep_jid), pol[drop_jid]
+                ingest = bool(dp["ingest"]) and (bool(kp["ingest"]) if kp else True)
+                send = bool(dp["send"]) and (bool(kp["send"]) if kp else True)
+                label = (kp or {}).get("label") or dp.get("label")
+                stamps = [x["purged_at"] for x in (kp, dp) if x and x.get("purged_at")]
+                cur.execute(
+                    "INSERT INTO contact_policy (jid, kind, ingest, send, label, updated_by, purged_at) "
+                    "VALUES (%s, 'direct', %s, %s, %s, 'contact-merge', %s) "
+                    "ON CONFLICT (jid) DO UPDATE SET ingest = EXCLUDED.ingest, send = EXCLUDED.send, "
+                    "label = EXCLUDED.label, purged_at = EXCLUDED.purged_at, "
+                    "updated_at = now(), updated_by = EXCLUDED.updated_by",
+                    (keep_jid, ingest, send, label, max(stamps) if stamps else None),
+                )
+                cur.execute("DELETE FROM contact_policy WHERE jid = %s", (drop_jid,))
+                moved["contact_policy"] = 1
+            # --- identity: drop -> keep ---
+            cur.execute("UPDATE wa_jid_alias SET phone_jid = %s WHERE phone_jid = %s", (keep_jid, drop_jid))
+            cur.execute(
+                "INSERT INTO wa_jid_alias (lid, phone_jid) VALUES (%s, %s) "
+                "ON CONFLICT (lid) DO UPDATE SET phone_jid = EXCLUDED.phone_jid, seen_at = now()",
+                (drop_jid, keep_jid),
+            )
+        conn.commit()
+    return {"status": "merged", "moved": moved}
 
 
 def purge_contact_rows(

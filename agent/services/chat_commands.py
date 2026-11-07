@@ -148,6 +148,7 @@ _NOT_A_TARGET = {
 }
 ASK_WHO = "De quem?"
 _PRIVACY_MAX_CHARS = 3500
+_DUP_CMD = re.compile(r"^/?contatos(?:@\w+)? duplicados$")
 
 
 def parse_policy_command(text: str) -> tuple[str, str] | None:
@@ -220,7 +221,8 @@ def _privacy_text() -> str:
 def try_policy_command(text: str, chat_id: object):
     """Policy reply (``PolicyReply``: send as PLAIN text) or None to continue normally.
 
-    Order: a pending numbered list gets the first look at the text; then /privacidade; then the
+    Order: a pending numbered list gets the first look at the text; then ``/contatos duplicados``
+    and /privacidade; then the
     command phrases. No LLM anywhere. Only call for the owner's own typed text (not forwarded)."""
     from services import contact_policy
 
@@ -228,6 +230,10 @@ def try_policy_command(text: str, chat_id: object):
     picked = contact_policy.answer_choice(chat_id, raw)
     if picked is not None:
         return picked
+    from services.evolution_discovery import fold
+
+    if _DUP_CMD.match(" ".join(fold(raw).split()).rstrip(".!")):
+        return contact_policy.duplicates_list(chat_id)
     first = raw.lower().split()[:1]
     if first and (first[0] == "/privacidade" or first[0].startswith("/privacidade@")):
         return contact_policy.PolicyReply(_privacy_text())

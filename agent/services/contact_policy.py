@@ -280,6 +280,15 @@ def list_restricted() -> List[Dict[str, Any]]:
     return out
 
 
+def invalidate() -> None:
+    """Drop every cached policy row (after a contact merge rewrote rows behind the cache)."""
+    global _gen, _prefetch_exp
+    with _lock:
+        _gen += 1
+        _cache.clear()
+        _prefetch_exp = 0.0
+
+
 def merge_alias(lid: str, phone_jid: str) -> None:
     """A learned alias lid -> phone: fold a policy row saved under the lid into the phone's.
 
@@ -319,6 +328,7 @@ def merge_alias(lid: str, phone_jid: str) -> None:
 # a pending change created here; ids are single-use and expire.
 
 PURGE_ACTION = "purge"  # not in ACTIONS: only ever created by purge_confirmation()
+MERGE_ACTION = "merge_contacts"  # not in ACTIONS: only ever created by start_merge_confirmation()
 
 ACTIONS: Dict[str, Dict[str, Any]] = {
     # action -> field changed, new value, confirmation question, past-tense result
@@ -361,6 +371,8 @@ class PendingPolicyChange:
     kind: str
     chat_id: str
     expires: float
+    drop_jid: str = ""  # merge_contacts only: ``jid`` is the contact kept, this one is folded into it
+    drop_label: str = ""
 
 
 @dataclass
@@ -398,6 +410,7 @@ def _safe_name(name: str) -> str:
     collapse whitespace, clip to ~60 chars and wrap in «» so they cannot pass as part of
     the EVI's own sentence."""
     clean = re.sub(r"\s+", " ", _UNSAFE_CHARS.sub(" ", name or "")).strip()
+    clean = clean.replace("«", "‹").replace("»", "›")  # a name can never close the quotes itself
     if len(clean) > 60:
         clean = clean[:59].rstrip() + "…"
     return f"«{clean}»"
@@ -588,6 +601,8 @@ def answer_choice(chat_id: Any, text: str) -> PolicyReply | None:
         del _choices[key]
         if not 1 <= n <= len(cands):
             return None  # out of range: list dropped, the message follows the normal flow
+    if action == MERGE_ACTION:
+        return start_merge_confirmation(cands[n - 1], chat_id)
     return start_confirmation(action, cands[n - 1], chat_id)
 
 
@@ -608,6 +623,8 @@ def apply_confirmation(pid: str, accept: bool, chat_id: Any) -> ApplyResult:
             return ApplyResult("expired", "Expirou — peça de novo.", p)
     if not accept:
         return ApplyResult("cancelled", "Cancelado, nada mudou.", p)
+    if p.action == MERGE_ACTION:
+        return _apply_merge(p)
     if p.action == PURGE_ACTION:
         who = _display(_cand(p.jid, p.label))
         try:
@@ -644,6 +661,122 @@ def apply_confirmation(pid: str, accept: bool, chat_id: Any) -> ApplyResult:
         soft_fail("contact_policy.apply_confirmation", exc)
         return ApplyResult("error", "Não consegui salvar agora; nada mudou.", p)
     return ApplyResult("applied", f"Feito: {spec['done']} {_display(_cand(p.jid, p.label))}.", p)
+
+
+# --- Duplicate contacts: list, numbered choice and ✅ merge (SCN-CID-07) -------------
+# ``/contatos duplicados`` lists the ``dup_of`` pairs; a number picks one; the merge only runs
+# after a ✅ on a pending ``merge_contacts`` created here (never from text or by the LLM).
+
+_DUP_MAX_CHARS = 3500
+_DUP_MAX_CHOICES = 9
+
+
+def _who(jid: str, label: str) -> str:
+    """Name (sanitized) + masked number: only the last four digits are shown."""
+    digits = re.sub(r"\D", "", (jid or "").split("@", 1)[0])
+    tail = f"…{digits[-4:]}" if digits else "…"
+    ident = f"+{tail}" if (jid or "").endswith("@s.whatsapp.net") else f"id {tail}"
+    named = (label or "").strip() and label != jid and not re.fullmatch(r"[\d\s+\-().]+", label.strip())
+    return f"{_safe_name(label)} ({ident})" if named else ident
+
+
+def _who_full(jid: str, label: str) -> str:
+    """``_who`` plus the last 6 digits and the digit count (with/without the Brazilian 9th digit),
+    so two rows sharing one E.164 number can be told apart in the confirmation."""
+    digits = re.sub(r"\D", "", (jid or "").split("@", 1)[0])
+    if not (jid or "").endswith("@s.whatsapp.net") or not digits:
+        return _who(jid, label)
+    kind = {12: "sem 9º dígito", 13: "com 9º dígito"}.get(len(digits), f"{len(digits)} dígitos")
+    base = _who(jid, label)
+    return f"{base[:-1]}, …{digits[-6:]}, {kind})" if base.endswith(")") else f"{base} (…{digits[-6:]}, {kind})"
+
+
+def duplicates_list(chat_id: Any) -> PolicyReply:
+    """Numbered list of duplicate pairs (canonical «A» + duplicate «B»); the next message with a
+    number starts the merge confirmation. Nothing is changed here. No LLM."""
+    import db
+
+    try:
+        db.init_db()
+        pairs = db.list_dup_pairs(limit=200)
+    except Exception as exc:  # noqa: BLE001
+        soft_fail("contact_policy.duplicates_list", exc)
+        return PolicyReply("Não consegui consultar os contatos agora.")
+    if not pairs:
+        return PolicyReply("Nenhum contato duplicado.")
+    cands = []
+    for pr in pairs[:_DUP_MAX_CHOICES]:
+        k, d = pr["keep"], pr["drop"]
+        cands.append({"jid": k["jid"], "label": k["label"], "kind": _kind(k["jid"]),
+                      "drop_jid": d["jid"], "drop_label": d["label"]})
+    lines = [f"{i}. {_who(c['jid'], c['label'])} e {_who(c['drop_jid'], c['drop_label'])}"
+             for i, c in enumerate(cands, 1)]
+    head = "Contatos duplicados:"
+    out, size, shown = [head], len(head), 0
+    for line in lines:
+        if size + len(line) + 1 > _DUP_MAX_CHARS - 80:
+            break
+        out.append(line)
+        size += len(line) + 1
+        shown += 1
+    cands = cands[:shown]
+    if shown < len(pairs):
+        out.append(f"… e mais {len(pairs) - shown}")
+    out.append("Responda com o número para juntar os dois.")
+    with _lock:
+        _prune(time.monotonic())
+        _choices[str(chat_id)] = (time.monotonic() + _PENDING_TTL_S, MERGE_ACTION, cands)
+    return PolicyReply("\n".join(out))
+
+
+def start_merge_confirmation(pair: Dict[str, Any], chat_id: Any) -> PolicyReply:
+    """Store a pending ``merge_contacts`` (keep = «A», drop = «B») and return the ✅/✖ question."""
+    if chat_id is None or not str(chat_id).strip():
+        raise ValueError("start_merge_confirmation requires a chat_id")
+    keep, drop = pair["jid"], pair["drop_jid"]
+    now = time.monotonic()
+    pid = secrets.token_urlsafe(6)
+    with _lock:
+        _prune(now)
+        if len(_pending) >= _MAX_PENDING:
+            _pending.pop(next(iter(_pending)))
+        _pending[pid] = PendingPolicyChange(
+            pid, MERGE_ACTION, keep, pair.get("label") or keep, _kind(keep), str(chat_id),
+            now + _PENDING_TTL_S, drop, pair.get("drop_label") or drop,
+        )
+    a, b = _who_full(keep, pair.get("label") or ""), _who_full(drop, pair.get("drop_label") or "")
+    text = (f"Juntar {a} com {b}? A conversa de {b} passa a ser a de {a}: histórico, pendências e "
+            "estado. Vale a política mais restritiva e o contato repetido some da lista. "
+            "Não dá para desfazer. Nada muda sem o ✅.")
+    keyboard = {"inline_keyboard": [[
+        {"text": "✅", "callback_data": f"{CALLBACK_PREFIX}y:{pid}"},
+        {"text": "✖", "callback_data": f"{CALLBACK_PREFIX}n:{pid}"},
+    ]]}
+    return PolicyReply(text, keyboard)
+
+
+def _apply_merge(p: PendingPolicyChange) -> ApplyResult:
+    from services import contact_identity
+
+    a, b = _who(p.jid, p.label), _who(p.drop_jid, p.drop_label)
+    try:
+        r = contact_identity.merge_contacts(p.jid, p.drop_jid)
+    except Exception as exc:  # noqa: BLE001
+        soft_fail("contact_policy.merge", exc)
+        return ApplyResult("error", "Não consegui juntar agora; nada foi juntado.", p)
+    if r.status == "aborted":
+        return ApplyResult("error", "Não consegui mover a timeline/perfil; nada foi juntado.", p)
+    if r.status in ("changed", "refused"):
+        return ApplyResult("refused", "Esse par mudou; nada foi juntado.", p)
+    n = sum(r.counts.values())
+    if r.status == "partial":
+        why = "a memória de contatos está desligada" if r.memory_off else (
+            f"falhou em {r.dir_failures} diretório(s); o conteúdo continua onde estava")
+        text = f"Juntei {a} e {b} no banco ({n} itens), mas NÃO consegui mover a timeline/perfil: {why}."
+        return ApplyResult("partial", text, p)
+    text = (f"Feito: juntei {b} em {a} ({n} itens do banco, {r.timeline_added} mensagens da timeline). "
+            "Política mais restritiva mantida.")
+    return ApplyResult("applied", text, p)
 
 
 # --- Purge of a blocked contact's stored data (SCN-POL-06) ---------------------------
@@ -699,9 +832,11 @@ def _contact_jids(jid: str) -> List[str]:
 
 
 def _remove_contact_dirs(jids: List[str]) -> tuple[int, int, bool]:
-    """rmtree each JID's directory, only if it is a real directory directly inside
-    memory_root()/contacts (never the root itself, never through a symlink). A failure on
-    one directory does not stop the others. Returns (removed, failures, memory_off)."""
+    """rmtree each JID's directory, and its ``<dir>.merged-<ts>`` leftovers (the transient
+    backup a contact merge sets aside; it holds the same personal data, so the purge removes it
+    too), only if each is a real directory directly inside memory_root()/contacts (never the
+    root itself, never through a symlink, names outside the pattern ignored). A failure on one
+    directory does not stop the others. Returns (removed, failures, memory_off)."""
     import shutil
 
     from services import contact_filesystem as cf
@@ -710,18 +845,30 @@ def _remove_contact_dirs(jids: List[str]) -> tuple[int, int, bool]:
         return 0, 0, True
     root = (cf.memory_root() / "contacts").resolve()
     removed = failures = 0
+    try:
+        entries = [e.name for e in root.iterdir()] if root.is_dir() else []
+    except OSError as exc:
+        soft_fail("contact_policy.purge_list", exc)
+        entries = []
+        failures += 1
     for j in jids:
         try:
             name = cf.sanitize_jid(j)
             if name in ("", ".", ".."):
                 continue
-            d = root / name
-            if d.is_symlink() or not d.is_dir():
-                continue
-            if d.resolve().parent != root:
-                continue
-            shutil.rmtree(d)
-            removed += 1
+            pat = re.compile(rf"^{re.escape(name)}(?:\.merged-[0-9A-Za-z]+)?$")
+            for entry in [name] + [e for e in entries if e != name and pat.match(e)]:
+                d = root / entry
+                try:
+                    if d.is_symlink() or not d.is_dir():
+                        continue
+                    if d.resolve().parent != root:
+                        continue
+                    shutil.rmtree(d)
+                    removed += 1
+                except Exception as exc:  # noqa: BLE001
+                    failures += 1
+                    soft_fail("contact_policy.purge_dir", exc)
         except Exception as exc:  # noqa: BLE001
             failures += 1
             soft_fail("contact_policy.purge_dir", exc)

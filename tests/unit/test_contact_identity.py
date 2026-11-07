@@ -50,10 +50,10 @@ def test_canonical_known_unknown_and_non_lid(aliases):
 
 
 def test_canonical_db_failure_returns_jid(aliases, monkeypatch):
-    def boom(_):
+    def boom():
         raise RuntimeError("db down")
 
-    monkeypatch.setattr(db, "get_jid_alias", boom)
+    monkeypatch.setattr(db, "list_jid_aliases", boom)
     assert contact_identity.canonical_jid(LID) == LID
 
 
@@ -141,6 +141,7 @@ def test_reply_debts_track_under_canonical_jid(aliases, monkeypatch):
     fake.init_db = lambda: None
     fake.record_inbound = lambda jid, ts, preview, mid: seen.append(jid)
     fake.get_jid_alias = db.get_jid_alias
+    fake.list_jid_aliases = db.list_jid_aliases
     monkeypatch.setitem(sys.modules, "db", fake)
     assert reply_debts.track_conversation([_msg(LID, "m1")]) == 1
     assert seen == [PHONE]
@@ -326,11 +327,11 @@ def test_discovery_alt_requires_matching_remote_jid():
 def test_failed_alias_lookup_is_cached(aliases, monkeypatch):
     calls = []
 
-    def boom(_):
+    def boom():
         calls.append(1)
         raise RuntimeError("down")
 
-    monkeypatch.setattr(db, "get_jid_alias", boom)
+    monkeypatch.setattr(db, "list_jid_aliases", boom)
     for _ in range(3):
         assert contact_identity.canonical_jid(LID) == LID
     assert len(calls) == 1
