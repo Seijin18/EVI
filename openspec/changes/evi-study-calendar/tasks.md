@@ -39,7 +39,7 @@
   - Files: `scripts/evi-backup`, `tests/unit/test_backup.py`, `docs/operations.md`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_backup.py -q`
 
-- [ ] 3.1 Linha "📚" no briefing da manhã em dia de aula; `/estudos`; `/ajuda`
+- [x] 3.1 Linha "📚" no briefing da manhã em dia de aula; `/estudos`; `/ajuda`
   - SCN-STUDY-07
   - Files: `agent/services/briefing.py`, `agent/services/chat_commands.py`, `tests/unit/test_briefing.py`, `tests/unit/test_chat_commands.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_briefing.py tests/unit/test_chat_commands.py -q` e `./scripts/evi-test briefing`

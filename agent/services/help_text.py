@@ -26,7 +26,7 @@ def build_help() -> str:
         lines.append("• Confirma 2 (depois do briefing da manhã)")
     if _on("EVI_VOICE_ENABLED"):
         lines.append("• 🎙️ Pode mandar áudio")
-    lines.append("• Grade de estudos: envie o .csv da grade aqui (/grade modelo mostra o formato)")
+    lines.append("• Grade de estudos: envie o .csv da grade aqui (/grade modelo mostra o formato) · /estudos mostra as próximas aulas e o material")
     lines.append("• Privacidade: \"para de ler <nome>\" / \"volta a ler\", \"não envia para <nome>\" / \"pode enviar para\", \"libera o grupo <nome>\" · /privacidade mostra o que está restrito · /contatos duplicados lista contatos repetidos para juntar")
     lines.append("/bom e /ruim avaliam a última resposta · /reset recomeça a conversa")
     return "\n".join(lines)

@@ -225,3 +225,73 @@ def test_grade_modelo_not_matched_in_other_text():
         try_policy_command("a grade modelo está pronta", 7)
         try_policy_command("/grade", 7)
     send.assert_not_called()
+
+
+# ---------------------------------------------------------------- /estudos and /ajuda
+
+
+def _fake_study(monkeypatch, sessions, material):
+    import db
+    from datetime import date as _d, datetime as _dt
+
+    monkeypatch.setattr("tools.calendar_time.now_local", lambda: _dt(2026, 11, 7, 8, 0))
+    monkeypatch.setattr(db, "list_study_sessions", lambda **k: sessions)
+    monkeypatch.setattr(db, "list_study_material", lambda **k: material)
+    return _d
+
+
+def _s(key, disc, day, kind="aula", start="19:00"):
+    from datetime import date, time
+
+    h, m = map(int, start.split(":"))
+    return {"key": key, "discipline": disc, "date": date(2026, 11, day), "start_time": time(h, m),
+            "kind": kind, "status": "published"}
+
+
+def test_estudos_lists_next_three_per_discipline_without_llm(monkeypatch):
+    from services.chat_commands import try_policy_command
+
+    sessions = [_s("p0", "Metodologia", 3)] + [_s(f"m{i}", "Metodologia", 8 + i) for i in range(5)]
+    sessions.append(_s("c1", "Cálculo", 9, kind="prova", start="10:00"))
+    material = [{"session_key": "m0", "discipline": "Metodologia", "indexed": "indexado"},
+                {"session_key": "m1", "discipline": "Metodologia", "indexed": "sem_indice"},
+                {"session_key": "m2", "discipline": "Metodologia", "indexed": "pendente"}]
+    _fake_study(monkeypatch, sessions, material)
+    out = try_policy_command("/estudos", 7).text
+    assert "Metodologia" in out and "Cálculo" in out
+    assert "08/11 19:00 aula" in out and "10/11 19:00 aula" in out
+    assert "11/11" not in out  # only the next 3
+    assert "09/11 10:00 prova" in out
+    assert "3 materiais · 2 pendentes de indexação" in out
+    assert "1 aula passada sem material" in out
+    assert "<" not in out
+
+
+def test_estudos_without_data(monkeypatch):
+    from services.chat_commands import try_policy_command
+
+    _fake_study(monkeypatch, [], [])
+    out = try_policy_command("/estudos", 7).text
+    assert out == "Nenhuma grade importada; envie um .csv (/grade modelo)"
+
+
+def test_estudos_truncates_to_3500(monkeypatch):
+    from services.chat_commands import try_policy_command
+
+    sessions = [_s(f"k{i}", f"Disciplina número {i:03d} " + "x" * 40, 9) for i in range(200)]
+    _fake_study(monkeypatch, sessions, [])
+    out = try_policy_command("/estudos@evi_bot", 7).text
+    assert len(out) <= 3500 and "… e mais" in out
+
+
+def test_estudos_not_matched_in_other_text(monkeypatch):
+    from services.chat_commands import try_policy_command
+
+    out = try_policy_command("/estudos de hoje", 7)
+    assert out is None or "Estudos\n" not in out.text
+
+
+def test_ajuda_mentions_estudos():
+    from services.help_text import build_help
+
+    assert "/estudos" in build_help()

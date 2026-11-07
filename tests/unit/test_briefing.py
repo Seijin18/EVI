@@ -3,7 +3,7 @@
 import json
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -77,6 +77,15 @@ def source_status(monkeypatch):
     monkeypatch.setattr(health, "whatsapp_connection_state", lambda: st.wa_state)
     monkeypatch.delenv("EVI_SOURCE_ALERTS_ENABLED", raising=False)
     monkeypatch.delenv("EVOLUTION_API_KEY", raising=False)
+    return st
+
+
+@pytest.fixture(autouse=True)
+def study_db(monkeypatch):
+    """Fake study tables: no class today unless a test fills ``st.sessions``."""
+    st = SimpleNamespace(sessions=[], material={})
+    monkeypatch.setattr(db, "list_study_sessions", lambda **k: list(st.sessions))
+    monkeypatch.setattr(db, "list_study_material", lambda session_key=None, **k: list(st.material.get(session_key, [])))
     return st
 
 
@@ -1297,3 +1306,88 @@ def test_deliver_stores_out_at_and_wrapped_reminder_title_for_awaiting_items(del
     payload = delivery.db.snaps[-1][2]
     assert payload["refs"] == {"1": f"awaiting:{BRUNO}"} and payload["aw"] == {"1": OUT_AT.isoformat()}
     assert payload["rm"]["1"].startswith("«externo:") and "Cobrar Bruno: x" in payload["rm"]["1"]
+
+
+# ---------------------------------------------------------------- study (SCN-STUDY-07)
+
+
+def _sess(key, disc, start, kind="aula", desc="", day=NOW.date()):
+    return {"key": key, "date": day, "start_time": start, "discipline": disc, "kind": kind,
+            "description": desc, "status": "published"}
+
+
+def _study(b):
+    return next((s for s in b.sections if s.key == "study"), None)
+
+
+def test_study_07_class_line_with_materials(setup, study_db):
+    setup()
+    study_db.sessions = [_sess("a", "Metodologia", time(19, 0), desc="Revisão bibliográfica"),
+                         _sess("b", "Cálculo", time(8, 0), desc="Limites")]
+    study_db.material = {"a": [{"id": 1}, {"id": 2}], "b": [{"id": 3}]}
+    b = briefing.assemble_briefing(now=NOW)
+    assert "📚 19:00 Metodologia — Revisão bibliográfica · 2 materiais" in b.text_user
+    assert "📚 08:00 Cálculo — Limites · 1 material\n" in b.text_user + "\n"  # singular
+    assert [it.ref["id"] for it in _study(b).items] == ["b", "a"]  # by time
+    assert [s.key for s in b.sections].index("study") < [s.key for s in b.sections].index("whatsapp")
+    assert "📚 Estudos" in b.text_user
+
+
+def test_study_no_material_yet(setup, study_db):
+    setup()
+    study_db.sessions = [_sess("a", "Metodologia", time(19, 0), desc="Revisão")]
+    b = briefing.assemble_briefing(now=NOW)
+    assert "📚 19:00 Metodologia — Revisão · sem material ainda" in b.text_user
+
+
+def test_study_absent_without_class(setup):
+    setup()
+    b = briefing.assemble_briefing(now=NOW)
+    assert _study(b) is None
+    assert "Estudos" not in b.text_user and "sem aulas" not in b.text_user
+
+
+def test_study_exam_and_delivery_highlighted(setup, study_db):
+    setup()
+    study_db.sessions = [_sess("p", "Física", time(10, 0), kind="prova", desc="P1"),
+                         _sess("e", "Cálculo", None, kind="entrega", desc="Lista 3"),
+                         _sess("x", "Ignorada", time(9, 0), kind="sem_aula")]
+    b = briefing.assemble_briefing(now=NOW)
+    assert "📝 prova 10:00 Física — P1" in b.text_user
+    assert "📌 entrega dia todo Cálculo — Lista 3" in b.text_user
+    assert "Ignorada" not in b.text_user
+
+
+def test_study_source_failure_does_not_break_briefing(setup, monkeypatch):
+    setup()
+
+    def boom(**k):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(db, "list_study_sessions", boom)
+    b = briefing.assemble_briefing(now=NOW)
+    assert _study(b).error
+    assert "⚠ Estudos indisponível" in b.text_user
+    assert [len(s.items) for s in b.sections if s.key != "study"] == [2, 1, 2, 1]
+
+
+def test_study_escapes_html_and_cleans_text(setup, study_db):
+    setup()
+    study_db.sessions = [_sess("a", "<b>Bio</b>\nlogia", time(19, 0), desc="x" * 200)]
+    b = briefing.assemble_briefing(now=NOW)
+    line = next(ln for ln in b.text_user.splitlines() if "19:00" in ln and "📚" in ln)
+    assert "<b>Bio" not in line and "&lt;b&gt;Bio&lt;/b&gt; logia" in line
+    assert len(plain := line.split(" — ")[1].split(" · ")[0]) <= 61
+    assert plain.endswith("…")
+
+
+def test_study_limit_and_line_budget(setup, study_db):
+    setup()
+    study_db.sessions = [_sess(f"k{i}", f"D{i}", time(7 + i, 0)) for i in range(6)]
+    b = briefing.assemble_briefing(now=NOW)
+    sec = _study(b)
+    assert len(sec.items) == briefing.LIMITS["study"] and sec.more == 2
+    assert '+2 compromissos de estudo — peça "meus estudos"' in b.text_user
+    assert briefing.volume_lines(b.sections) <= briefing.MAX_LINES
+    full = briefing.fit_volume(b.sections, budget=3)
+    assert next(x for x in full if x.key == "study").collapsed

@@ -222,6 +222,71 @@ _GRADE_MODEL = re.compile(r"^/grade(?:@\w+)? modelo$")
 _GRADE_HELP = re.compile(r"^/grade(?:@\w+)?$")
 
 
+_ESTUDOS = re.compile(r"^/estudos(?:@\w+)?$")
+_ESTUDOS_MAX_CHARS = 3500
+_ESTUDOS_EMPTY = "Nenhuma grade importada; envie um .csv (/grade modelo)"
+
+
+def _estudos_text() -> str:
+    """``/estudos``: per discipline the next 3 sessions, material count and what is not indexed
+    yet. Plain text from the local DB, no LLM; user-typed names are cleaned to one line."""
+    import db
+    from services.study import sanitize_name
+    from tools.calendar_time import now_local
+
+    today = now_local().date()
+    try:
+        sessions = [s for s in db.list_study_sessions(statuses=["published", "draft"])
+                    if s.get("kind") != "sem_aula"]
+        material = db.list_study_material()
+    except Exception:
+        return "Não consegui ler a grade agora. Tente de novo em instantes."
+    if not sessions:
+        return _ESTUDOS_EMPTY
+    with_material = {m.get("session_key") for m in material if m.get("session_key")}
+    by_disc: dict[str, dict] = {}
+    for s in sessions:
+        disc = sanitize_name(s.get("discipline", "")) or "(sem nome)"
+        d = by_disc.setdefault(disc, {"next": [], "past_empty": 0})
+        if s["date"] >= today:
+            d["next"].append(s)
+        elif s.get("kind") == "aula" and s["key"] not in with_material:
+            d["past_empty"] += 1
+    mat_count: dict[str, list[int]] = {}
+    for m in material:
+        disc = sanitize_name(m.get("discipline") or "") or "(sem nome)"
+        c = mat_count.setdefault(disc, [0, 0])
+        c[0] += 1
+        if m.get("indexed") in ("sem_indice", "pendente"):
+            c[1] += 1
+    blocks = []
+    for disc in sorted(by_disc, key=str.casefold):
+        d = by_disc[disc]
+        total, unindexed = mat_count.get(disc, [0, 0])
+        lines = [disc]
+        for s in d["next"][:3]:
+            when = str(s["start_time"])[:5] if s.get("start_time") else "dia todo"
+            lines.append(f"  {s['date'].strftime('%d/%m')} {when} {sanitize_name(s.get('kind', ''), 12)}")
+        if not d["next"]:
+            lines.append("  sem próximas sessões")
+        info = f"  {total} {'material' if total == 1 else 'materiais'}"
+        if unindexed:
+            info += f" · {unindexed} pendente{'s' if unindexed != 1 else ''} de indexação"
+        if d["past_empty"]:
+            info += f" · {d['past_empty']} {'aula passada' if d['past_empty'] == 1 else 'aulas passadas'} sem material"
+        lines.append(info)
+        blocks.append("\n".join(lines))
+    out = ["Estudos"]
+    size = len(out[0])
+    for i, block in enumerate(blocks):
+        if size + len(block) + 2 > _ESTUDOS_MAX_CHARS - 30:
+            out.append(f"… e mais {len(blocks) - i}")
+            break
+        out.append(block)
+        size += len(block) + 2
+    return "\n\n".join(out)
+
+
 def _grade_model_reply(chat_id: object):
     """``/grade modelo``: the example schedule CSV as a document; if the upload fails, as a
     code block in the text. No LLM. (Reached only through the owner/not-forwarded guard.)"""
@@ -256,6 +321,8 @@ def try_policy_command(text: str, chat_id: object):
 
     if _DUP_CMD.match(" ".join(fold(raw).split()).rstrip(".!")):
         return contact_policy.duplicates_list(chat_id)
+    if _ESTUDOS.match(" ".join(raw.lower().split())):
+        return contact_policy.PolicyReply(_estudos_text())
     if _GRADE_MODEL.match(" ".join(raw.lower().split())):
         return _grade_model_reply(chat_id)
     if _GRADE_HELP.match(" ".join(raw.lower().split())):

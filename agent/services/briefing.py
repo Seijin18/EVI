@@ -38,10 +38,10 @@ from services.ux_format import who_label as _who_label
 from tools.calendar_time import evi_timezone, now_local
 
 MAX_CHARS = 4000
-LIMITS = {"calendar": 8, "tasks": 5, "email": 3, "whatsapp": 5, "awaiting": 3, "names": 3}
+LIMITS = {"calendar": 8, "tasks": 5, "email": 3, "study": 4, "whatsapp": 5, "awaiting": 3, "names": 3}
 MAX_LINES = 25  # orçamento de linhas do texto do usuário (SCN-UX-04)
 # Seções que viram linha-resumo primeiro (menor prioridade primeiro); a ordem de exibição não muda.
-COLLAPSE_ORDER = ("email", "awaiting", "tasks", "calendar", "names", "whatsapp")
+COLLAPSE_ORDER = ("email", "awaiting", "tasks", "study", "calendar", "names", "whatsapp")
 _EMAIL_FETCH = 15
 _EMAIL_DROP_LABELS = frozenset({"CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_UPDATES"})
 _NOREPLY_RE = re.compile(r"no-?reply", re.IGNORECASE)
@@ -95,8 +95,8 @@ class Briefing:
 
 
 _TITLES = {
-    "calendar": "Agenda", "tasks": "Tarefas", "email": "E-mail", "whatsapp": "WhatsApp",
-    "awaiting": "Esperando resposta deles",
+    "calendar": "Agenda", "tasks": "Tarefas", "email": "E-mail", "study": "Estudos",
+    "whatsapp": "WhatsApp", "awaiting": "Esperando resposta deles",
     "names": 'Conversas sem nome (responda "nomeia N <nome>" ou "ignora N")',
 }
 
@@ -329,6 +329,44 @@ def _collect_email() -> list[Row]:
     return rows
 
 
+_STUDY_KINDS = {"aula": "📚", "seminario": "📚", "prova": "📝", "entrega": "📌"}
+_STUDY_FIELD_MAX = 60
+
+
+def _study_when(value: Any) -> str:
+    if value is None or value == "":
+        return "dia todo"
+    return str(value)[:5]
+
+
+def _collect_study(day: date) -> list[Row]:
+    """Today's published classes/exams/deliveries (local DB; no third-party call).
+    Empty when there is none, so the section does not show."""
+    sessions = [
+        s for s in db.list_study_sessions(statuses=["published"], date_from=day, date_to=day)
+        if s.get("kind") in _STUDY_KINDS
+    ]
+    sessions.sort(key=lambda s: (s.get("start_time") is None, str(s.get("start_time") or "")))
+    rows = []
+    for s in sessions:
+        kind = s["kind"]
+        when = _study_when(s.get("start_time"))
+        disc = plain_external(s.get("discipline"), _STUDY_FIELD_MAX)
+        desc = plain_external(s.get("description"), _STUDY_FIELD_MAX)
+        label = {"prova": "prova ", "entrega": "entrega "}.get(kind, "")
+        tail = ""
+        if kind in ("aula", "seminario"):
+            n = len(db.list_study_material(session_key=s["key"]))
+            tail = f" · {n} {'material' if n == 1 else 'materiais'}" if n else " · sem material ainda"
+        emoji = _STUDY_KINDS[kind]
+        head = f"{emoji} {label}{when} "
+        user = head + _esc(disc) + (f" — {_esc(desc)}" if desc else "") + tail
+        text = (head + wrap_external(disc, "estudo", _STUDY_FIELD_MAX)
+                + (f" — {wrap_external(desc, 'estudo', _STUDY_FIELD_MAX)}" if desc else "") + tail)
+        rows.append(Row(text, {"kind": "study", "id": s["key"]}, user))
+    return rows
+
+
 GROUP_DEBTS = "Esperando sua resposta"
 GROUP_PROMISES = "Suas promessas"
 GROUP_COMMITMENTS = "Combinados"
@@ -493,10 +531,10 @@ def _truncate(text: str) -> str:
 # Rótulos do texto do usuário. ``_NOUNS``: (singular, plural, pedido que lista tudo) — o
 # pedido é uma frase que o agente já entende (tools de listar), não um comando novo.
 _PLAIN_TITLES = {"calendar": "Agenda", "tasks": "Tarefas", "email": "E-mail",
-                 "whatsapp": "WhatsApp", "awaiting": "Esperando resposta deles",
+                 "study": "Estudos", "whatsapp": "WhatsApp", "awaiting": "Esperando resposta deles",
                  "names": "Conversas sem nome"}
 _USER_TITLES = {"calendar": "📅 Agenda", "tasks": "✅ Tarefas", "email": "✉️ E-mail",
-                "whatsapp": "💬 WhatsApp", "awaiting": "⏳ Esperando resposta deles",
+                "study": "📚 Estudos", "whatsapp": "💬 WhatsApp", "awaiting": "⏳ Esperando resposta deles",
                 "names": "🏷 Conversas sem nome"}
 _GROUP_TITLES = {GROUP_DEBTS: "💬 Esperando sua resposta", GROUP_PROMISES: "🤝 Suas promessas",
                  GROUP_COMMITMENTS: "📌 Combinados"}
@@ -504,6 +542,7 @@ _NOUNS = {
     "calendar": ("evento", "eventos", "minha agenda"),
     "tasks": ("tarefa", "tarefas", "minhas tarefas"),
     "email": ("e-mail", "e-mails", "resumo dos e-mails"),
+    "study": ("compromisso de estudo", "compromissos de estudo", "meus estudos"),
     "whatsapp": ("pendência do WhatsApp", "pendências do WhatsApp", "pendências do WhatsApp"),
     "awaiting": ("conversa sem resposta", "conversas sem resposta", "quem não me respondeu"),
     "names": ("conversa sem nome", "conversas sem nome", "conversas sem nome"),
@@ -749,6 +788,7 @@ def assemble_briefing(kind: str = "morning", now: datetime | None = None) -> Bri
         ("calendar", lambda: _collect_calendar(day)),
         ("tasks", lambda: _collect_tasks(day, overdue=not evening)),
         ("email", _collect_email),
+        ("study", lambda: _collect_study(day)),
         ("whatsapp", lambda: _collect_whatsapp(now.date())),
     ]
     if kind == "morning" and now.weekday() == 0:  # weekly sections: only on Monday morning
@@ -760,6 +800,8 @@ def assemble_briefing(kind: str = "morning", now: datetime | None = None) -> Bri
     with ThreadPoolExecutor(max_workers=len(sources)) as pool:
         futures = [pool.submit(_run_source, key, fn) for key, fn in sources]
         raw_sections = [f.result() for f in futures]
+    # no class today: the "Estudos" section is simply absent (a failure still shows its notice)
+    raw_sections = [s for s in raw_sections if not (s.key == "study" and not s.items and not s.error)]
 
     banner, raw_sections = _source_health(raw_sections)
     is_free = not any(s.items for s in raw_sections) and not any(s.error for s in raw_sections)
