@@ -353,6 +353,68 @@ def test_action_rates_section_renders_and_telegram_line():
     assert "Ação:" not in ur.render_telegram(r)
 
 
+def _search_turns():
+    def call(reason, ms, ok=True):
+        return {"name": "search_whatsapp_conversation", "ok": ok, "reason": reason, "ms": ms}
+
+    other = {"name": "other_tool", "ok": True, "reason": "hit", "ms": 9999}
+    return [
+        mk(1, tools=[call("hit", 100), other]),
+        mk(2, tools=[call("hit", 200)]),
+        mk(3, tools=[call("no_history", 300, ok=False)]),
+        mk(4, tools=[call("policy_blocked", 400, ok=False)]),
+        mk(5, tools=[call("bad_term", 500, ok=False)]),
+        mk(6, test=True, tools=[call("hit", 99999)]),
+    ]
+
+
+def _search_report(search):
+    return {
+        "label": "2026-W40", "start": MON, "end": MON + timedelta(days=7),
+        "kpis": ur.compute_kpis(seeded_week()), "prev_kpis": None, "base_kpis": None,
+        "baseline_range": None, "commitments": None, "probes": None, "review": [],
+        "search": search,
+    }
+
+
+def test_search_stats_aggregation_and_p95():
+    st = ur.search_stats(_search_turns())
+    assert st["uses"] == 5  # other tools and test turns excluded
+    assert st["reasons"] == {"hit": 2, "no_match": 0, "no_history": 1, "policy_blocked": 1, "outros": 1}
+    assert st["p95_ms"] == 500
+    md = ur.render_markdown(_search_report(st))
+    sec = md.split("## Busca na conversa")[1].split("##")[0]
+    assert "usos: 5" in sec and "hit: 2 (40%)" in sec and "no_history: 1 (20%)" in sec
+    assert "policy_blocked: 1 (20%)" in sec and "p95: 500 ms" in sec
+    tg = ur.render_telegram(_search_report(st))
+    assert "Busca: 5 usos · hit 40% · sem histórico 20% · bloqueadas 1 · p95 500 ms" in tg
+    assert len(tg.splitlines()) <= 10
+
+
+def test_search_stats_does_not_change_failure_kpis():
+    turns = _search_turns()
+    k = ur.compute_kpis(turns)
+    assert k["failure_total"] == 3  # existing behaviour: every ok=false tool counts
+
+
+def test_search_section_without_use():
+    st = ur.search_stats([mk(1), mk(2, test=True)])
+    assert st["uses"] == 0 and st["p95_ms"] is None
+    assert "sem uso no período" in ur.render_markdown(_search_report(st)).split("## Busca na conversa")[1]
+    assert "Busca:" not in ur.render_telegram(_search_report(st))
+    assert ur.UNAVAILABLE in ur.render_markdown(_search_report(None)).split("## Busca na conversa")[1].split("##")[0]
+
+
+def test_search_output_has_no_term_or_contact_text():
+    turns = _search_turns()
+    for t in turns:
+        t["tools"][0]["args"] = {"term": "SEGREDOTERMO", "contact": "FULANODETAL"}
+        t["tools"][0]["term"] = "SEGREDOTERMO"
+    r = _search_report(ur.search_stats(turns))
+    out = ur.render_markdown(r) + ur.render_telegram(r)
+    assert "SEGREDOTERMO" not in out and "FULANODETAL" not in out
+
+
 @needs_db
 def test_scn_debt_08_action_rate_for_reply_debts(tmp_path, monkeypatch):
     import db

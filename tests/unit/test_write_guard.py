@@ -22,6 +22,7 @@ READ_ONLY_TOOLS = {
     "query_conversation_graph",
     "list_whatsapp_contacts",
     "get_whatsapp_contact_info",
+    "search_whatsapp_conversation",
     "list_recent_whatsapp_messages",
     "summarize_whatsapp_messages",
     "list_reminders",
@@ -156,3 +157,14 @@ def test_scheduled_tools_are_write_tools_except_listing():
         "pause_scheduled_task", "resume_scheduled_task",
     }
     assert sched - {"list_scheduled_tasks"} <= write_guard.WRITE_TOOLS
+
+
+def test_search_whatsapp_conversation_registered_read_only_and_in_prompt():
+    from graph import SYSTEM_PROMPT
+    from services.scheduled_tasks import SIDE_EFFECT_READ_TOOLS, read_only_tools
+
+    name = "search_whatsapp_conversation"
+    assert name in _tools()
+    assert name not in SIDE_EFFECT_READ_TOOLS
+    assert name in {t.name for t in read_only_tools()}
+    assert name in SYSTEM_PROMPT

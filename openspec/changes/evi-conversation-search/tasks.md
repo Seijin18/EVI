@@ -19,7 +19,7 @@
   - SCN-CSR-08
   - Files: `agent/tools/contact_tool.py`, `agent/services/contact_filesystem.py`, `tests/unit/test_conversation_search_policy.py` (a tool chama `reading_blocked(jid)` antes de ler)
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_contact_tool.py tests/unit/test_conversation_search_policy.py -q`
-- [ ] 2.3 Registro em `get_all_tools()`, tool em `READ_ONLY_TOOLS` (fora de `SIDE_EFFECT_READ_TOOLS`) e linha de roteamento no prompt de `agent/graph.py` (busca de termo × perfil/resumo)
+- [x] 2.3 Registro em `get_all_tools()`, tool em `READ_ONLY_TOOLS` (fora de `SIDE_EFFECT_READ_TOOLS`) e linha de roteamento no prompt de `agent/graph.py` (busca de termo × perfil/resumo)
   - SCN-CSR-01
   - Files: `agent/tools/registry.py`, `agent/graph.py`, `tests/unit/test_write_guard.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_write_guard.py tests/unit/test_scheduled_task_tools.py -q`
@@ -30,7 +30,7 @@
   - SCN-CSR-01, SCN-CSR-03
   - Files: `tests/sim/scenarios/contact-memory/SIM-CSR-01-marcelo-na-conversa-com-ligia.yaml`, `tests/sim/scenarios/contact-memory/SIM-CSR-02-termo-ausente-nao-inventa.yaml`, `docs/testing.md`
   - Verify: `./scripts/evi-sim run --id SIM-MEM-04 --llm replay && ./scripts/evi-sim run --id SIM-CSR-01 --repeat 3 --llm fill && ./scripts/evi-sim run --id SIM-CSR-02 --repeat 3 --llm fill`
-- [ ] 3.2 Medição em uso real: seção "Busca na conversa" no relatório semanal (usos, % `hit`, % `no_history`, `policy_blocked`, p95 ms a partir de `turn_log.tools`)
+- [x] 3.2 Medição em uso real: seção "Busca na conversa" no relatório semanal (usos, % `hit`, % `no_history`, `policy_blocked`, p95 ms a partir de `turn_log.tools`)
   - Files: `agent/services/usage_report.py`, `tests/unit/test_usage_report.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_usage_report.py -q`
 

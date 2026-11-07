@@ -37,6 +37,7 @@ from tools.contact_tool import (
     learn_whatsapp_contact,
     list_recent_whatsapp_messages,
     list_whatsapp_contacts,
+    search_whatsapp_conversation,
     set_whatsapp_contact_name,
     summarize_whatsapp_messages,
 )
@@ -65,6 +66,7 @@ def get_all_tools():
         query_conversation_graph,
         list_whatsapp_contacts,
         get_whatsapp_contact_info,
+        search_whatsapp_conversation,
         learn_whatsapp_contact,
         set_whatsapp_contact_name,
         list_recent_whatsapp_messages,

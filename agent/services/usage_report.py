@@ -183,6 +183,36 @@ def compute_kpis(turns: List[Dict[str, Any]], weeks: float = 1.0) -> Dict[str, A
     }
 
 
+SEARCH_TOOL = "search_whatsapp_conversation"
+SEARCH_REASONS = ("hit", "no_match", "no_history", "policy_blocked")
+
+
+def search_stats(turns: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Aggregates for the conversation-search tool over non-test turns: uses, count per
+    reason and p95 ms. Counts and timings only - never the search term or contact."""
+    uses = 0
+    reasons: Dict[str, int] = {}
+    ms: List[float] = []
+    for t in turns:
+        if t.get("is_test"):
+            continue
+        for tool in t.get("tools") or []:
+            if not isinstance(tool, dict) or tool.get("name") != SEARCH_TOOL:
+                continue
+            uses += 1
+            reason = tool.get("reason") or "sem reason"
+            key = reason if reason in SEARCH_REASONS else "outros"
+            reasons[key] = reasons.get(key, 0) + 1
+            if tool.get("ms") is not None:
+                ms.append(float(tool["ms"]))
+    p95 = percentile(ms, 95)
+    return {
+        "uses": uses,
+        "reasons": {k: reasons.get(k, 0) for k in (*SEARCH_REASONS, "outros")},
+        "p95_ms": None if p95 is None else round(p95),
+    }
+
+
 def probe_failure_days(probes: List[Dict[str, Any]]) -> Dict[str, int]:
     """Days with any ok=false, per check_name."""
     days: Dict[str, set] = {}
@@ -332,6 +362,19 @@ def render_markdown(r: Dict[str, Any]) -> str:
             pct = f"{v['acted'] * 100 / v['shown']:.0f}%" if v["shown"] else "—"
             L.append(f"| {label} | {v['shown']} | {v['acted']} | {pct} |")
     L.append("")
+    L.append("## Busca na conversa")
+    ss = r.get("search")
+    if ss is None:
+        L.append(UNAVAILABLE)
+    elif not ss["uses"]:
+        L.append("sem uso no período")
+    else:
+        n = ss["uses"]
+        parts = [f"{lbl}: {ss['reasons'][k]} ({ss['reasons'][k] * 100 / n:.0f}%)" for k, lbl in (
+            ("hit", "hit"), ("no_match", "no_match"), ("no_history", "no_history"),
+            ("policy_blocked", "policy_blocked"), ("outros", "outros"))]
+        L.append(f"usos: {n} · " + " · ".join(parts) + f" · p95: {_fmt(ss['p95_ms'], 'ms')}")
+    L.append("")
     L.append("## Formatos novos do Evolution")
     sh = r.get("shapes")
     if sh is None:
@@ -409,6 +452,14 @@ def render_telegram(r: Dict[str, Any]) -> str:
                 f"{short} {(ar.get(k) or {}).get('acted', 0)}/{(ar.get(k) or {}).get('shown', 0)}"
                 for k, short in (("reply_debt", "dívidas"), ("promise", "promessas"), ("dated", "datados"))
             )
+        )
+    ss = r.get("search")
+    if ss and ss["uses"]:
+        n = ss["uses"]
+        L.append(
+            f"Busca: {n} usos · hit {ss['reasons']['hit'] * 100 / n:.0f}% · "
+            f"sem histórico {ss['reasons']['no_history'] * 100 / n:.0f}% · "
+            f"bloqueadas {ss['reasons']['policy_blocked']} · p95 {_fmt(ss['p95_ms'], 'ms')}"
         )
     rev = r["review"]
     if rev:
@@ -510,6 +561,7 @@ def build_report(week_start: datetime, now: datetime | None = None) -> Dict[str,
 
     turns = _section("turns", lambda: db.list_turns(week_start, end))
     r["kpis"] = None if turns is None else compute_kpis(turns)
+    r["search"] = None if turns is None else _section("search", lambda: search_stats(turns))
     r["review"] = (
         None
         if turns is None
