@@ -44,7 +44,7 @@
   - Files: `agent/services/briefing.py`, `agent/services/chat_commands.py`, `tests/unit/test_briefing.py`, `tests/unit/test_chat_commands.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_briefing.py tests/unit/test_chat_commands.py -q` e `./scripts/evi-test briefing`
 
-- [ ] 3.2 Revisão leve de segurança (novo canal de entrada: arquivos do Telegram; escrita em disco; novos scripts de agenda)
+- [x] 3.2 Revisão leve de segurança (novo canal de entrada: arquivos do Telegram; escrita em disco; novos scripts de agenda)
   - SCN-STUDY-04
   - Files: `docs/security/threat-model.md`, `docs/security/findings.md`
   - Verify: `./scripts/evi-security-scan`

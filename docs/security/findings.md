@@ -228,3 +228,21 @@ Revisão leve (modelo de ameaças §12). Novos achados:
   exigir `EVI_WORKSPACE` em `/tmp/evi-sim-*`.
 - **F53 (info, limitação funcional):** o verificador não cobre mentiras sem verbo de ação nem dados inventados em
   texto sem datas/números.
+
+## Atualização de 2026-11-07 — evi-study-calendar (task 3.2)
+
+Revisão leve (modelo de ameaças §13). Novos achados:
+
+- **F54 (baixo, mitigado):** texto de documentos de terceiros chega ao LLM via RAG. Delimitado com `wrap_external`
+  (cabeçalho dentro do bloco), sem tool de estudo para o LLM; não eliminado. Embedding vai à nuvem se o provedor
+  for nuvem.
+- **F55 (baixo, mitigado):** arquivos de terceiros são gravados em disco e parseados. Escrita confinada (descritores,
+  sem symlink, `O_EXCL`, nome ASCII, extensões permitidas); parser em subprocesso com rlimits, timeout e teto de saída.
+- **F56 (baixo, mitigado):** evento criado no Google cujo retorno deu timeout pode duplicar; a mensagem manda verificar.
+- **F57 (info/baixo, mitigado):** o escopo OAuth `calendar.events` permite alterar/apagar qualquer evento da conta;
+  mitigado por usar só `event_id` guardado pelo fluxo e agenda secundária obrigatória.
+- **F58 (info):** dependências novas (python-docx, python-pptx, lxml, pillow); pip-audit limpo.
+- **F59 (info):** `reindex_pending` não é agendado e itens permanentemente `sem_indice` podem ocupar o lote.
+- **F60 (info, ação do usuário):** o deploy dos scripts Windmill e a criação da agenda "Estudos" dependem do usuário.
+
+Resumo: +4 baixo (F54–F56 e F57 contado como baixo), +3 info (F58–F60); as linhas da tabela acima não foram recontadas.

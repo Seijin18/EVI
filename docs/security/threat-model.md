@@ -260,6 +260,47 @@ a fronteira, rumo ao OpenRouter.
 - Override de simulação por arquivo no workspace depende de `EVI_SIM` (F52).
 - O verificador não cobre mentiras sem verbo de ação nem dados inventados sem datas/números (F53).
 
+## 13. Estudos (evi-study-calendar)
+
+Revisão leve (task 3.2, 2026-11-07). Novo canal de entrada (arquivos e CSV pelo Telegram), escrita em disco e
+dois scripts novos de agenda no Windmill. Achados F54–F60 em [`findings.md`](findings.md). Sem porta nem container novo.
+
+**Ativos.** Grade/CSV de estudos; arquivos de estudo de terceiros em `watched_folders/estudos`; a agenda
+"Estudos" no Google; lembretes; o índice RAG com metadados de estudo.
+
+**Atacantes.** Terceiro que cria um documento/CSV malicioso que o dono encaminha ou envia; conteúdo de documento
+com instruções ao LLM; nome de arquivo malicioso; quem tenta forjar um callback `s1:`.
+
+**Fronteiras.** Documento Telegram → download → disco; parser em subprocesso; scripts Windmill
+`update_event`/`delete_event`; tabela `study_pending`.
+
+**Controles implementados.**
+
+- Só o dono: chat E remetente permitidos; mensagem encaminhada nunca é aceita.
+- `s1:` de consumo único no banco, ligado ao chat, com TTL; pendências obsoletas são invalidadas a cada import.
+- Publicar NUNCA apaga: remoções e `sem_aula` têm pergunta própria e só atuam sobre `event_id` criado pelo fluxo.
+- A agenda de estudos é obrigatoriamente secundária (`…@group.calendar.google.com`; nunca `primary`/principal).
+- Até 40 itens por toque.
+- Arquivo só gravado após ✅, com novo download por `file_id` e conferência de SHA.
+- Caminho confinado por descritores de diretório (sem symlink, `O_EXCL`, 0640/0750); nome sanitizado em ASCII e
+  extensões permitidas.
+- Limites: 20 MB no download, 5 por minuto, 3 por álbum, CSV de 1 MB/2000 linhas.
+- Parser em subprocesso com ambiente mínimo, rlimits, timeout e saída com teto; anti zip bomb; lxml sem
+  entidades; PDF forçado; 400 trechos por arquivo.
+- Texto extraído delimitado com `wrap_external` (cabeçalho dentro do bloco).
+- Nenhuma tool do LLM para estudo.
+- O backup cifrado inclui a pasta de estudos.
+
+**Riscos residuais.**
+
+- Texto de documento de terceiros chega ao LLM por RAG: delimitado, não eliminado (F54).
+- Arquivos de terceiros são gravados e parseados (F55).
+- Evento criado cujo retorno deu timeout pode duplicar; a mensagem manda verificar (F56).
+- Embedding em nuvem se o provedor de embeddings for nuvem; indexação usa o modelo local da GTX 1060 (F54).
+- `reindex_pending` não agendado (F59); sem checagem de choque contra a agenda real.
+- Dependências novas: pillow, lxml, python-docx, python-pptx (F58).
+- Escopo OAuth `calendar.events` (F57); deploy dos scripts e criação da agenda dependem do usuário (F60).
+
 ## Hipóteses da revisão (2.3) — resultados
 
 Validadas em 2026-10-13 (task 2.3); evidência detalhada em [`findings.md`](findings.md).
