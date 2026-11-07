@@ -182,3 +182,60 @@ def test_post_json_swallows_transport_errors():
         side_effect=OSError("refused"),
     ):
         assert EvolutionClient().find_chats() is None
+
+
+# --- SCN-POL-03: send guard in send_whatsapp_text -------------------------------
+
+
+def _guarded(monkeypatch, verdict):
+    from services import contact_policy, evolution_client as ec
+
+    sent = []
+    monkeypatch.setattr(ec._client, "send_text", lambda jid, text, add_prefix=True: (sent.append((jid, text)), sr.SendResult.ok())[1])
+    if isinstance(verdict, Exception):
+        def boom(_j):
+            raise verdict
+
+        monkeypatch.setattr(contact_policy, "send_allowed", boom)
+    else:
+        monkeypatch.setattr(contact_policy, "send_allowed", lambda _j: verdict)
+    return ec, sent
+
+
+def test_send_guard_allowed_passes(monkeypatch):
+    # control chat and a released group both resolve to send_allowed -> True
+    ec, sent = _guarded(monkeypatch, True)
+    assert ec.send_whatsapp_text("120363@g.us", "oi")
+    assert sent == [("120363@g.us", "oi")]
+
+
+@pytest.mark.parametrize("jid", ["5511999@s.whatsapp.net", "120363@g.us"])
+def test_send_guard_blocks_without_http(monkeypatch, jid):
+    # send=false contact, or group without a row (policy says False)
+    ec, sent = _guarded(monkeypatch, False)
+    res = ec.send_whatsapp_text(jid, "segredo")
+    assert not res and res.reason == "policy_send_blocked"
+    assert sent == []
+
+
+def test_send_guard_blocks_without_request(monkeypatch):
+    ec, _ = _guarded(monkeypatch, False)
+    calls = _urlopen(monkeypatch, [_Resp()])
+    assert not ec.send_whatsapp_text("5511999@s.whatsapp.net", "x")
+    assert calls["n"] == 0
+
+
+def test_send_guard_fails_closed_on_policy_error(monkeypatch):
+    ec, sent = _guarded(monkeypatch, RuntimeError("db down"))
+    res = ec.send_whatsapp_text("5511999@s.whatsapp.net", "x")
+    assert not res and res.reason == "policy_send_blocked"
+    assert sent == []
+
+
+def test_send_guard_log_has_no_text(monkeypatch, caplog):
+    ec, _ = _guarded(monkeypatch, False)
+    with caplog.at_level("DEBUG"):
+        ec.send_whatsapp_text("5511999@s.whatsapp.net", "TEXTO-SECRETO-123")
+    assert "policy_send_blocked" in caplog.text
+    assert "TEXTO-SECRETO-123" not in caplog.text
+    assert "5511999" not in caplog.text

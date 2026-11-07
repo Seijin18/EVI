@@ -10,7 +10,7 @@
   - Files: `agent/main.py`, `agent/services/evolution_filter.py`, `agent/services/evolution_discovery.py`, `tests/unit/test_evolution_filter.py`, `tests/unit/test_main_endpoints.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_evolution_filter.py tests/unit/test_main_endpoints.py -q` e `./scripts/evi-test evolution`
 
-- [ ] 1.3 Guarda de envio em `send_whatsapp_text` (controle sempre permitido; `send` off ou grupo não liberado → falha com `policy_send_blocked`)
+- [x] 1.3 Guarda de envio em `send_whatsapp_text` (controle sempre permitido; `send` off ou grupo não liberado → falha com `policy_send_blocked`)
   - SCN-POL-03
   - Files: `agent/services/evolution_client.py`, `tests/unit/test_evolution_client.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_evolution_client.py -q`
