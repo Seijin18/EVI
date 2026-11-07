@@ -25,3 +25,4 @@ Ordem: [`BACKLOG.md`](../BACKLOG.md) → "Fila atual".
 | `evi-backup-restore` | F13 (segurança, médio); independente dos demais, 0 LLM — pode ser ativado logo após `evi-contact-policy` |
 | `evi-answer-validation` | 27/10, do artigo KDMiLe 2025: verificador de resposta (sombra), rigor das avaliações, juiz amostral; independente, ~20 chamadas de LLM/semana — pode entrar logo após `evi-contact-policy` |
 | `evi-contact-identity` | 06/11, da falha da busca "Lígia": identidade validada do contato (telefone E.164 único, pessoa × grupo, busca em SQL); depois de `evi-contact-policy` (ambos tocam `whatsapp_contacts`/`db.py`); 0 LLM |
+| `evi-conversation-search` | 06/11, da pergunta "tem algo sobre o Marcelo na conversa com a Lígia?" (29/10): busca de termo dentro da conversa de um contato, só na timeline local; depois de `evi-contact-identity` (precisa de `contact_policy` do ativo); 0 LLM |
