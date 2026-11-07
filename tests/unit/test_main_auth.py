@@ -50,7 +50,8 @@ def test_metrics_with_key_labels_by_route_template(client, monkeypatch):
     client.get("/definitely/not/a/route/12345")
     r = client.get("/metrics", headers={"X-Api-Key": _KEY})
     assert r.status_code == 200
-    assert "12345" not in r.text, "raw URL path must not become a label"
+    # "12345" sozinho casa com dígitos de timestamps (`..._created 1.7812345e+09`): confira só os labels.
+    assert "/definitely/not/a/route" not in r.text, "raw URL path must not become a label"
     assert 'path="unmatched"' in r.text
 
 
