@@ -30,6 +30,26 @@ cp scripts/systemd/evi-stack.service ~/.config/systemd/user/ \
 Desinstalar: `systemctl --user disable evi-stack.service`. O `make down` continua desligando a stack e o
 watchdog; o próximo boot só a sobe de novo se esse serviço estiver habilitado.
 
+## Identidade dos contatos (`scripts/evi-contacts`)
+
+`whatsapp_contacts` guarda, por JID, o tipo (`kind`: pessoa, grupo, `@lid`, outro), o telefone validado
+(`phone_e164`, único por pessoa, 9º dígito brasileiro normalizado), os nomes para busca (`name_norm`) e o
+marcador de duplicado (`dup_of`).
+
+```bash
+./scripts/evi-contacts audit          # ensaio: só relata (contagens por tipo, grupos a limpar, pares duplicados)
+./scripts/evi-contacts apply --yes    # grava, numa transação, com LOCK da tabela
+```
+
+- Rode `apply --yes` **uma vez logo depois do deploy** que traz a identidade (preenche `kind`/`phone_e164`/
+  `name_norm` das linhas antigas; é idempotente). Antes disso a busca por nome cai no caminho antigo.
+- `apply` cria um backup por execução, `whatsapp_contacts_pre_identity_<data>`. Ele contém nomes de contatos
+  (dado sensível) e **nada o apaga**: quando não precisar mais, `DROP TABLE <nome>;` no Postgres.
+- Número parecido em outro JID (por exemplo, com e sem o 9º dígito) vira uma linha `dup_of`. No Telegram,
+  `/contatos duplicados` lista os pares, você escolhe o número e confirma com ✅: a conversa do descartado
+  passa para o mantido, a política mais restritiva vale e o JID antigo vira alias. O diretório do descartado
+  fica como `<dir>.merged-<data>` (backup transitório; "apagar o que já guardei" também o remove).
+
 ## Watchdog (`scripts/evi-watchdog`)
 
 Roda **fora** do EVI (timer de usuário do systemd, a cada minuto). Faz `GET /health`

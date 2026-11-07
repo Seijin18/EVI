@@ -101,6 +101,7 @@ mensagens novas; a chamada estruturada `CONTACT_KNOWLEDGE` usa o OpenRouter ZDR 
 aplica regex (sem diferenciar maiúsculas) ao arquivo ou a uma seção (`Fatos`, `Em aberto`). SCN-MEM-18 (JSON inválido não
 altera o perfil) fica só nos testes unitários: o harness não injeta falha no LLM. Migração das sínteses antigas:
 `./scripts/evi-test contact-knowledge-migrate [--apply]` (dry-run por padrão; só contagens).
+Identidade de contato: `./scripts/evi-sim run --tag contact-identity --repeat 3 --llm fill` (SIM-CID-01, também `critical`). Semeia pela Evolution falsa uma pessoa e três grupos com o mesmo rótulo "Ligia Matsuda" (mais dois "Felipe" distintos) e prova que "Lígia"/"ligia" resolve para a pessoa sem pergunta de desambiguação (SCN-CID-05), enquanto dois contatos-pessoa homônimos listam os dois números e perguntam qual (SCN-CID-06).
 Nomes de contato: `./scripts/evi-sim run --tag contact-names --repeat 3 --llm fill` (SIM-NAME-01/02/03). O fake Google
 serve a People API (`people/me/connections`, paginada) a partir de `seed.contacts: [{name, phones, email?}]` e o script
 Windmill real `list_contacts` roda contra ele (o e-mail do seed existe só para provar que o script o descarta). O passo

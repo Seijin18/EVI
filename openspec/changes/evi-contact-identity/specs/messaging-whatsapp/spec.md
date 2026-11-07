@@ -40,3 +40,11 @@ A contact lookup by name SHALL compare names without accents or case, SHALL retu
 - **GIVEN** two contacts with the same `phone_e164`
 - **WHEN** the user sends `/contatos duplicados`, picks the pair and taps ✅ on the confirmation
 - **THEN** they are merged into one, the discarded JID is kept as an alias, the stricter contact policy prevails, and nothing is merged without the ✅
+
+### Requirement: A merged contact keeps resolving to the kept one
+After two contacts are merged, the discarded JID SHALL resolve to the kept JID (following at most three hops, never looping), later messages or syncs from the discarded JID SHALL NOT recreate a duplicate contact, and the stricter contact policy of the two SHALL prevail, including for an `@lid` learned afterwards. The merge SHALL abort without touching the database when the contact memory cannot be folded, and "apagar o que já guardei" SHALL also remove the set-aside copy of the discarded contact's memory.
+
+#### Scenario: SCN-CID-08
+- **GIVEN** a merge of two JIDs of the same person, the kept one blocked for reading
+- **WHEN** the person later writes under an `@lid` that WhatsApp pairs with the discarded JID
+- **THEN** the message is still dropped by the policy and no directory or contact row is recreated for the discarded JID

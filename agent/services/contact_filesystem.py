@@ -497,14 +497,9 @@ def collect_known_contacts() -> list[dict[str, Any]]:
     return sorted(by_jid.values(), key=lambda c: (c.get("label") or c["jid"]).casefold())
 
 
-def resolve_contact_for_query(query: str) -> tuple[tuple[str, str], str] | tuple[None, str]:
-    """Resolve (jid, label) from name, phone or known contact. Never requires raw JID from user."""
-    q = (query or "").strip()
-    if not q:
-        return None, "Informe o nome ou telefone do contato."
-    matches = search_contacts(q, limit=5)
+def narrow_matches(matches: list[dict[str, Any]], q: str) -> list[dict[str, Any]]:
+    """Pessoa vence grupo; entre pessoas, o único nome exato vence os parciais."""
     if len(matches) > 1:
-        # Pessoa vence grupo; entre pessoas, o único nome exato vence os parciais.
         direct = [c for c in matches if not (c.get("jid") or "").endswith("@g.us")]
         if direct:
             matches = direct
@@ -512,6 +507,16 @@ def resolve_contact_for_query(query: str) -> tuple[tuple[str, str], str] | tuple
             exact = [c for c in matches if _fold(c.get("label") or "") == _fold(q)]
             if len(exact) == 1:
                 matches = exact
+    return matches
+
+
+def resolve_contact_for_query(query: str) -> tuple[tuple[str, str], str] | tuple[None, str]:
+    """Resolve (jid, label) from name, phone or known contact. Never requires raw JID from user."""
+    q = (query or "").strip()
+    if not q:
+        return None, "Informe o nome ou telefone do contato."
+    matches = search_contacts(q, limit=5)
+    matches = narrow_matches(matches, q)
     if len(matches) > 1:
         names = ", ".join(c.get("label") or "?" for c in matches)
         return None, f"Vários contatos correspondem a «{q}»: {names}. Seja mais específico."

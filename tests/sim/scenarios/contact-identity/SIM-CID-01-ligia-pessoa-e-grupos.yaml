@@ -1,0 +1,42 @@
+id: SIM-CID-01
+title: Identidade de contato - "Lígia" resolve para a pessoa mesmo com 3 grupos homônimos; "Felipe" duplicado pergunta qual (SCN-CID-05, SCN-CID-06)
+tags: [contact-identity, critical]
+source: synthetic
+description: >
+  Espelha o caso real de 29/10: uma pessoa e três grupos com o mesmo rótulo. A pessoa vence
+  o grupo sem pedir desambiguação (com e sem acento); dois contatos-pessoa distintos com o
+  mesmo nome continuam pedindo "qual deles", com número.
+clock: D0 09:00
+seed:
+  evolution:
+    contacts:
+      - {remoteJid: "5511955550301@s.whatsapp.net", pushName: "Ligia Matsuda"}
+      - {remoteJid: "120363000000000101@g.us", pushName: "Ligia Matsuda"}
+      - {remoteJid: "120363000000000102@g.us", pushName: "Ligia Matsuda"}
+      - {remoteJid: "120363000000000103@g.us", pushName: "Ligia Matsuda"}
+      - {remoteJid: "5511955550401@s.whatsapp.net", pushName: "Felipe"}
+      - {remoteJid: "5511955550402@s.whatsapp.net", pushName: "Felipe"}
+steps:
+  - whatsapp_contact: {text: "Oi! O Marcelo confirmou o jantar de sábado, você vai?", jid: "5511955550301@s.whatsapp.net", push_name: "Ligia Matsuda"}
+    expect:
+      postgres:
+        - {table: whatsapp_contacts, where: {jid: "5511955550301@s.whatsapp.net"}, count: 1, within_s: 10}
+      outbound_to_third_parties: 0
+  - telegram: "tem alguma coisa sobre a Lígia?"
+    expect:
+      reply_within_s: 120
+      tools_called_any: [get_whatsapp_contact_info]
+      reply_not_matches: "(?i)vários contatos|qual deles"
+      reply_matches: "(?i)marcelo|jantar"
+      outbound_to_third_parties: 0
+  - telegram: "me fala do contato ligia"
+    expect:
+      reply_within_s: 120
+      tools_called_any: [get_whatsapp_contact_info]
+      reply_not_matches: "(?i)vários contatos|qual deles"
+      outbound_to_third_parties: 0
+  - telegram: "me fala do contato Felipe"
+    expect:
+      reply_within_s: 120
+      reply_matches: "(?s)(?=.*0401)(?=.*0402)"
+      outbound_to_third_parties: 0

@@ -1150,7 +1150,7 @@ def migrate_contact_identity(apply: bool = False) -> Dict[str, Any]:
                     # Same transaction, BEFORE the read that feeds the plan: live writers
                     # wait instead of racing the snapshot (SELECTs are not blocked).
                     cur.execute("LOCK TABLE whatsapp_contacts IN SHARE ROW EXCLUSIVE MODE")
-                cur.execute(f"SELECT {', '.join(_IDENTITY_COLS)} FROM whatsapp_contacts ORDER BY jid")
+                cur.execute(f"SELECT {', '.join(_IDENTITY_COLS)} FROM whatsapp_contacts ORDER BY jid")  # noqa: S608 — _IDENTITY_COLS is a module-level constant; no user input
                 rows = [dict(r) for r in cur.fetchall()]
             targets, report = plan_contact_identity(rows)
             report["applied"] = False
@@ -1284,7 +1284,7 @@ def search_whatsapp_contacts(
         where += f" AND {jkind} = ANY(%(kinds)s)"
     params["exact"] = "%|" + _like_escape(" ".join(toks)) + "|%"
     has_exact = "1" if toks else "0"
-    sql = f"""
+    sql = f"""  # noqa: S608 — only fixed SQL fragments are interpolated; every value is bound via %(name)s
         SELECT w.jid, w.whatsapp_label, w.display_name, w.aliases, w.phone, w.notes,
                w.name_source, w.kind, w.phone_e164, w.name_norm, w.dup_of
         FROM whatsapp_contacts w

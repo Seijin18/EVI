@@ -131,3 +131,13 @@ def test_get_contact_info_shows_knowledge_not_header():
         detail = get_whatsapp_contact_info.invoke({"name_or_phone": "Kika"})
         assert "Trabalha na Acme" in detail and "Enviar o orçamento" in detail
         assert "**jid**" not in detail and "created" not in detail
+
+
+def test_narrow_matches_person_beats_same_named_groups():
+    from services.contact_filesystem import narrow_matches
+
+    person = {"jid": "5511955550301@s.whatsapp.net", "label": "Ligia Matsuda"}
+    groups = [{"jid": f"12036300000000010{i}@g.us", "label": "Ligia Matsuda"} for i in range(3)]
+    assert narrow_matches(groups + [person], "Lígia") == [person]
+    two = [person, {"jid": "5511955550302@s.whatsapp.net", "label": "Ligia Matsuda"}]
+    assert narrow_matches(two + groups, "Ligia Matsuda") == two

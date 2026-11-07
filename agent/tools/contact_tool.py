@@ -11,6 +11,7 @@ from services.contact_filesystem import (
     is_direct_jid,
     memory_enabled,
     read_timeline_tail,
+    narrow_matches,
     resolve_contact_for_query,
     search_contacts,
 )
@@ -141,7 +142,7 @@ def get_whatsapp_contact_info(name_or_phone: str) -> str:
     if not query:
         return "Informe o nome ou telefone do contato."
 
-    matches = search_contacts(query, limit=5)
+    matches = narrow_matches(search_contacts(query, limit=5), query)
     if not matches:
         return (
             f"Nenhum contato encontrado para «{query}». "

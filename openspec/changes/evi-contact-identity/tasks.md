@@ -29,7 +29,7 @@
 
 ## 4. Fechamento
 
-- [ ] 4.1 Cenário sim "Lígia" (pessoa + 3 grupos homônimos) e gate crítico
+- [x] 4.1 Cenário sim "Lígia" (pessoa + 3 grupos homônimos) e gate crítico
   - SCN-CID-05
   - Files: `tests/sim/scenarios/contact-identity/SIM-CID-01-ligia-pessoa-e-grupos.yaml`, `docs/testing.md`
   - Verify: `./scripts/evi-sim run --tag critical --repeat 3 --llm fill` e `./scripts/evi-sim run --tag critical --llm replay`
