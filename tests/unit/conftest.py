@@ -155,3 +155,21 @@ def _api_key_enforcement_off_by_default(monkeypatch):
     """EVI_REQUIRE_API_KEY defaults to true in code (F8); unit tests that exercise
     routes without a key opt out explicitly. Auth tests override this per test."""
     monkeypatch.setenv("EVI_REQUIRE_API_KEY", "false")
+
+
+@pytest.fixture
+def real_policy():
+    """Opt out of the default policy stub: the test drives services.contact_policy itself."""
+
+
+@pytest.fixture(autouse=True)
+def _default_contact_policy(request, monkeypatch):
+    """No policy DB in unit tests: direct contacts in, groups out (SCN-POL defaults).
+
+    Skipped for test_contact_policy and tests requesting ``real_policy``."""
+    if request.module.__name__.endswith("test_contact_policy") or "real_policy" in request.fixturenames:
+        return
+    monkeypatch.setattr(
+        "services.contact_policy.ingest_allowed", lambda jid: not (jid or "").endswith("@g.us")
+    )
+    monkeypatch.setattr("services.contact_policy.prefetch", lambda: None)

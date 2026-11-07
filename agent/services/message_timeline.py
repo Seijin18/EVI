@@ -129,8 +129,10 @@ def recent_rows(days: int, limit: int, *, covered: set[str] | None = None) -> li
 
     from services.contact_filesystem import is_direct_jid, list_contact_dirs
     from services.contact_identity import canonical_jid
+    from services import contact_policy
     from services.evolution_discovery import _registry_map, resolve_chat_label
 
+    contact_policy.prefetch()
     days = max(1, min(int(days), 30))
     limit = max(1, min(int(limit), 100))
     per_chat = int(os.getenv("EVI_WHATSAPP_RECENT_MSG_PER_CHAT", "15"))
@@ -142,6 +144,8 @@ def recent_rows(days: int, limit: int, *, covered: set[str] | None = None) -> li
         path = d / "timeline.jsonl"
         if not path.is_file() or not is_direct_jid(jid) or canonical_jid(jid) != jid:
             continue
+        if not contact_policy.ingest_allowed(jid):
+            continue  # reading stopped for this contact (evi-contact-policy)
         entries = _recent_entries(path, cutoff)
         # A commitment row duplicates the message that produced it (same source_id).
         msg_ids = {str(e.get("source_id")) for e in entries

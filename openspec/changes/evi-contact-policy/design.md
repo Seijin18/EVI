@@ -130,3 +130,18 @@ Conferido contra o código atual antes de implementar; as decisões acima valem,
   `ingest_allowed` e no merge parcial de `set_policy`.
 - **Semente**: preguiçosa (primeira consulta, `set_policy` ou `list_restricted`), protegida por trava e por
   `soft_fail`: falha na semente não muda o resultado da consulta.
+
+### Leitura e escrita derivadas (decidido em 2026-11-07, revisão da task 1.2)
+
+- **"Para de ler" vale também para o que já está guardado** até o usuário apagar (2.3) ou liberar: as
+  leituras centrais de timeline/perfil/resumos (`contact_filesystem.read_*`) e quem as consome (conhecimento
+  do contato, contexto do chat, resumo diário, aprendizado) devolvem vazio para JID com leitura bloqueada.
+  Variantes `_raw` (internas) existem para migração/merge/purge.
+- **Todo caminho que grava** passa pela política: webhook, backfill da Evolution e **replay de compromissos
+  a partir do log** (`commitment_replay`). Bloqueado → nada lido do log, nenhuma chamada de LLM.
+- **`@lid` órfão**: ao aprender um alias (`record_alias`), a política gravada sob o `@lid` migra para o JID do
+  telefone (a mais restritiva vence). Até o alias ser aprendido, o bloqueio vale só para o `@lid`.
+- `prefetch()` (uma consulta por lote) e disjuntor de 5 s após erro de banco; snapshot truncado nunca vale
+  como completo. `sender_hash` do trace é HMAC com chave local.
+- Limitação registrada: `messaging/factory.get_messaging().send_text` não passa pela guarda de envio
+  (sem chamadores de produção hoje) — entra na revisão de segurança (3.2).

@@ -3,6 +3,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 _agent = Path(__file__).resolve().parents[2] / "agent"
 sys.path.insert(0, str(_agent))
 
@@ -12,6 +14,15 @@ from services.message_timeline import record_whatsapp_message  # noqa: E402
 
 DIRECT = "5511988887777@s.whatsapp.net"
 
+
+
+@pytest.fixture(autouse=True)
+def _policy_allows_directs(monkeypatch):
+    """No policy DB in unit tests: direct contacts in, groups out."""
+    monkeypatch.setattr(
+        "services.contact_policy.ingest_allowed", lambda jid: not jid.endswith("@g.us")
+    )
+    monkeypatch.setattr("services.contact_policy.prefetch", lambda: None)
 
 def _msg(jid=DIRECT, text="oi", from_me=False, mid="m1", **kw):
     return IncomingMessage(id=mid, sender=jid, text=text, ts="2026-06-03T10:00:00+00:00",

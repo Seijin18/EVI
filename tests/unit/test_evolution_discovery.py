@@ -5,6 +5,8 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 _agent = Path(__file__).resolve().parents[2] / "agent"
 sys.path.insert(0, str(_agent))
 
@@ -17,6 +19,15 @@ from services.message_timeline import record_whatsapp_message  # noqa: E402
 
 FIX = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "evolution"
 
+
+
+@pytest.fixture(autouse=True)
+def _policy_allows_directs(monkeypatch):
+    """No policy DB in unit tests: direct contacts in, groups out."""
+    monkeypatch.setattr(
+        "services.contact_policy.ingest_allowed", lambda jid: not jid.endswith("@g.us")
+    )
+    monkeypatch.setattr("services.contact_policy.prefetch", lambda: None)
 
 def test_name_query_matches_tokens():
     assert name_query_matches("Pedro Unna", "pedro")

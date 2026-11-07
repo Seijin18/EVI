@@ -34,9 +34,10 @@ def learn_contact(
             backfill_note += "\n\n"
         from services.commitment_replay import replay_commitments_from_evolution_log
 
-        replay = replay_commitments_from_evolution_log(jid=jid, days=days)
-        if replay.queued:
-            backfill_note += f"\n{replay.summary()}\n"
+        if not br.blocked:
+            replay = replay_commitments_from_evolution_log(jid=jid, days=days)
+            if replay.queued:
+                backfill_note += f"\n{replay.summary()}\n"
 
     try:
         result = update_contact_knowledge(jid)

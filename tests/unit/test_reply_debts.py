@@ -130,6 +130,7 @@ def test_db_failure_never_raises(fake_db):
 def client(monkeypatch, tmp_path, fake_db):
     monkeypatch.setenv("EVI_API_KEY", "")
     monkeypatch.setenv("EVI_LOG_DIR", str(tmp_path))
+    monkeypatch.setattr("services.contact_policy.ingest_allowed", lambda jid: True)  # no policy DB in unit tests
     main.app_state.graph = MagicMock()
     reset_for_tests()
     return TestClient(main.app)

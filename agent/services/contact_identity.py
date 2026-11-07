@@ -72,6 +72,9 @@ def record_alias(lid: str, phone_jid: str) -> bool:
         soft_fail("contact_identity.record_alias", exc)
         return False
     _cache[lid] = (time.monotonic() + _TTL_S, phone_jid)
+    from services import contact_policy
+
+    contact_policy.merge_alias(lid, phone_jid)  # a policy saved under the lid follows the phone
     return True
 
 

@@ -160,14 +160,15 @@ def get_whatsapp_contact_info(name_or_phone: str) -> str:
     match = matches[0]
     if match.get("from_evolution") and is_direct_jid(match["jid"]) and not read_timeline_tail(match["jid"], limit=1):
         ensure_contact(match["jid"], label=match.get("label") or query)
-        backfill_contact_full(
+        br = backfill_contact_full(
             match["jid"],
             label=match.get("label") or query,
             days=7,
         )
-        from services.commitment_replay import replay_commitments_from_evolution_log
+        if not br.blocked:
+            from services.commitment_replay import replay_commitments_from_evolution_log
 
-        replay_commitments_from_evolution_log(jid=match["jid"], days=14)
+            replay_commitments_from_evolution_log(jid=match["jid"], days=14)
 
     return "\n".join(_format_contact_block(match))
 

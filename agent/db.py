@@ -2322,6 +2322,15 @@ def upsert_contact_policy(
     return written
 
 
+def delete_contact_policy(jid: str) -> bool:
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM contact_policy WHERE jid = %s", (jid,))
+            deleted = cur.rowcount > 0
+        conn.commit()
+    return deleted
+
+
 def list_contact_policies() -> List[Dict[str, Any]]:
     with _conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:

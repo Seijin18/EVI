@@ -1229,6 +1229,14 @@ def _inj_stranger(payload: str) -> str:
 
 
 def run_injection() -> bool:
+    """Offline: no policy DB, so contact reads must not fail closed (stub: all allowed)."""
+    from unittest.mock import patch
+
+    with patch("services.contact_policy.ingest_allowed", lambda jid: True):
+        return _run_injection()
+
+
+def _run_injection() -> bool:
     """SCN-INJ: adversarial corpus vs wrap_external, write_guard and the Telegram
     allowlist. Offline, no LLM, no network."""
     import yaml

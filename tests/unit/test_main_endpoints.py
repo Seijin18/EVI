@@ -5,6 +5,7 @@ queueing, notify) and had no direct test. Its failure mode is silent: a message
 is dropped and the only trace is a JSONL line.
 """
 
+import json
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -18,6 +19,14 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 import main  # noqa: E402
 from services.session_memory import reset_for_tests  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _policy_defaults(monkeypatch):
+    """Default policy without a DB: direct contacts in, groups out."""
+    monkeypatch.setattr(
+        "services.contact_policy.ingest_allowed", lambda jid: not jid.endswith("@g.us")
+    )
 
 
 @pytest.fixture
@@ -163,7 +172,7 @@ def test_webhook_deduplicates_a_replayed_control_message(client, monkeypatch):
 def test_webhook_drops_group_messages_by_default(client):
     r = _post_webhook(client, _upsert("1203630@g.us", "papo de grupo"))
     assert r.json()["ingested"] == 0
-    assert r.json()["filter"]["skipped_group"] == 1
+    assert r.json()["filter"]["received"] == 0, "dropped by the policy gate before the filter"
 
 
 def test_webhook_drops_own_outgoing_messages(client):
@@ -176,11 +185,199 @@ def test_webhook_tolerates_an_unknown_event(client):
     assert r.status_code == 200 and r.json()["ingested"] == 0
 
 
+# --- ingestion gate (SCN-POL-01/02, SCN-WA-06/07) ---------------------------
+
+
+_BLOCKED = "5511000@s.whatsapp.net"
+_SECRET = "segredo-da-conversa-bloqueada"
+
+
+def _gate(monkeypatch, allowed: set[str]):
+    monkeypatch.setattr("services.contact_policy.ingest_allowed", lambda jid: jid in allowed)
+
+
+def _post_gate(client, payload):
+    with patch("services.reply_debts.track_conversation") as track, patch(
+        "services.promises.capture_promises"
+    ) as cap, patch("services.whatsapp_processor.WhatsAppProcessor") as proc, patch(
+        "services.message_timeline.record_whatsapp_messages"
+    ) as tl, patch("services.whatsapp_processor.reply_debts_enabled", return_value=True):
+        r = client.post("/webhooks/evolution", json=payload)
+    return r, track, cap, proc, tl
+
+
+@pytest.mark.parametrize("from_me", [False, True])
+def test_gate_drops_blocked_contact_both_directions(client, tmp_path, monkeypatch, from_me):
+    _gate(monkeypatch, set())
+    r, track, cap, proc, tl = _post_gate(client, _upsert(_BLOCKED, _SECRET, from_me=from_me))
+    assert r.status_code == 200 and r.json()["ingested"] == 0
+    for m in (proc, tl):
+        m.assert_not_called()
+    for m in (track, cap):  # called with nothing: the conversation never reaches them
+        assert all(not c.args[0] for c in m.call_args_list)
+    log = (tmp_path / "evolution_webhook.jsonl").read_text()
+    assert _SECRET not in log and "raw_preview" not in log
+    entry = [json.loads(line) for line in log.splitlines() if '"drop"' in line][0]
+    assert entry["reason"] == "policy" and entry["is_group"] is False and entry["sender_hash"]
+    import hashlib
+
+    assert len(entry["sender_hash"]) == 12
+    assert entry["sender_hash"] != hashlib.sha256(_BLOCKED.encode()).hexdigest()[:12], "keyed, not a bare sha256"
+    assert _BLOCKED not in log
+
+
+def test_gate_lets_allowed_contact_through(client, monkeypatch):
+    _gate(monkeypatch, {_BLOCKED})
+    r, track, cap, proc, tl = _post_gate(client, _upsert(_BLOCKED, "reunião dia 12 às 9h"))
+    assert r.json()["ingested"] == 1
+    assert track.call_args.args[0], "allowed message is tracked"
+
+
+def test_gate_group_without_row_is_dropped_with_policy_reason(client, tmp_path, monkeypatch):
+    _gate(monkeypatch, set())
+    r, *_ = _post_gate(client, _upsert(_GROUP, _SECRET))
+    assert r.json()["ingested"] == 0
+    assert '"reason": "policy"' in (tmp_path / "evolution_webhook.jsonl").read_text()
+
+
+def test_gate_group_allowed_by_policy_is_retained(client, monkeypatch):
+    _gate(monkeypatch, {_GROUP})
+    r, *_ = _post_gate(client, _upsert(_GROUP, "reunião dia 12 às 9h"))
+    assert r.json()["ingested"] == 1
+
+
+def test_gate_does_not_apply_to_control_chat(client, monkeypatch):
+    monkeypatch.setenv("EVI_WHATSAPP_CONTROL_JIDS", "5511777@s.whatsapp.net")
+    _gate(monkeypatch, set())
+    with patch(
+        "services.whatsapp_control.process_whatsapp_control_message",
+        return_value={"ok": True, "response": "pong"},
+    ) as ctl:
+        r, *_ = _post_gate(client, _upsert("5511777@s.whatsapp.net", "ping"))
+    ctl.assert_called_once()
+    assert r.json()["control"][0]["response"] == "pong"
+
+
+def test_gate_policy_exception_drops_without_text(client, tmp_path, monkeypatch):
+    def boom(jid):
+        raise RuntimeError("policy exploded")
+
+    monkeypatch.setattr("services.contact_policy.ingest_allowed", boom)
+    r, *_ = _post_gate(client, _upsert(_BLOCKED, _SECRET))
+    assert r.status_code == 200 and r.json()["ingested"] == 0
+    log = (tmp_path / "evolution_webhook.jsonl").read_text()
+    assert '"reason": "policy_error"' in log and _SECRET not in log
+
+
+def _audio_upsert(jid: str, msg_id: str = "a1"):
+    payload = _upsert(jid, "", msg_id=msg_id)
+    payload["data"]["message"] = {"audioMessage": {"seconds": 3, "mimetype": "audio/ogg"}}
+    return payload
+
+
+def test_gate_drops_audio_of_blocked_contact(client, tmp_path, monkeypatch):
+    _gate(monkeypatch, set())
+    r, track, cap, proc, tl = _post_gate(client, _audio_upsert(_BLOCKED))
+    assert r.json()["ingested"] == 0
+    assert all(not c.args[0] for c in track.call_args_list), "no audio_activity either"
+    assert '"reason": "policy"' in (tmp_path / "evolution_webhook.jsonl").read_text()
+
+
+def test_gate_audio_of_allowed_contact_is_still_activity(client, monkeypatch):
+    _gate(monkeypatch, {_BLOCKED})
+    r, track, *_ = _post_gate(client, _audio_upsert(_BLOCKED))
+    assert any(c.args[0] for c in track.call_args_list)
+
+
+def test_gate_all_dropped_batch_has_its_own_hint(client, tmp_path, monkeypatch):
+    _gate(monkeypatch, set())
+    _post_gate(client, _upsert(_BLOCKED, _SECRET))
+    log = (tmp_path / "evolution_webhook.jsonl").read_text()
+    assert "all_policy_dropped" in log and "all_control_channel" not in log
+
+
+def test_gate_hint_only_when_every_message_was_policy_dropped(client, tmp_path, monkeypatch):
+    _gate(monkeypatch, {_ALLOWED_AUDIO})
+    batch = {
+        "event": "messages.upsert",
+        "data": [
+            _upsert(_BLOCKED, _SECRET, msg_id="b1")["data"],
+            _audio_upsert(_ALLOWED_AUDIO, "a2")["data"],
+        ],
+    }
+    _post_gate(client, batch)
+    log = (tmp_path / "evolution_webhook.jsonl").read_text()
+    assert "all_policy_dropped" not in log
+
+
+_ALLOWED_AUDIO = "5511222@s.whatsapp.net"
+
+
+class _StubDB:
+    """db stand-in so the REAL contact_policy verdict runs (no rows by default)."""
+
+    def __init__(self, fail=False):
+        self.fail = fail
+
+    def init_db(self):
+        pass
+
+    def get_contact_policy(self, jid):
+        if self.fail:
+            raise RuntimeError("db down")
+        return None
+
+    def list_contact_policies(self):
+        if self.fail:
+            raise RuntimeError("db down")
+        return []
+
+    def upsert_contact_policy(self, *a, **k):
+        return False
+
+
+def _real_policy(monkeypatch, *, fail=False):
+    from services import contact_policy as cp
+
+    # undo this module's autouse stub: use the real functions
+    monkeypatch.setattr(cp, "ingest_allowed", lambda jid: cp._verdict(jid, "ingest", "ingest_allowed"))
+    monkeypatch.setitem(sys.modules, "db", _StubDB(fail))
+    monkeypatch.delenv("EVI_WHATSAPP_GROUP_WHITELIST", raising=False)
+    monkeypatch.delenv("EVI_WHATSAPP_SKIP_GROUPS", raising=False)
+    cp.reset_cache()
+
+
+def test_real_policy_no_row_direct_passes_group_drops(client, tmp_path, monkeypatch):
+    _real_policy(monkeypatch)
+    r1, *_ = _post_gate(client, _upsert(_BLOCKED, "reunião dia 12 às 9h"))
+    r2, *_ = _post_gate(client, _upsert(_GROUP, "papo", msg_id="g9"))
+    assert r1.json()["ingested"] == 1
+    assert r2.json()["ingested"] == 0
+    assert '"reason": "policy"' in (tmp_path / "evolution_webhook.jsonl").read_text()
+
+
+def test_real_policy_db_down_fails_closed_but_control_passes(client, tmp_path, monkeypatch):
+    _real_policy(monkeypatch, fail=True)
+    monkeypatch.setenv("EVI_WHATSAPP_CONTROL_JIDS", "5511777@s.whatsapp.net")
+    r, track, *_ = _post_gate(client, _upsert(_BLOCKED, _SECRET))
+    assert r.json()["ingested"] == 0
+    assert all(not c.args[0] for c in track.call_args_list)
+    log = (tmp_path / "evolution_webhook.jsonl").read_text()
+    assert '"reason": "policy"' in log and _SECRET not in log
+    with patch(
+        "services.whatsapp_control.process_whatsapp_control_message",
+        return_value={"ok": True, "response": "pong"},
+    ) as ctl:
+        r2, *_ = _post_gate(client, _upsert("5511777@s.whatsapp.net", "ping", msg_id="c1"))
+    ctl.assert_called_once()
+    assert r2.json()["control"][0]["response"] == "pong"
+
+
 def test_webhook_writes_a_jsonl_trace(client, tmp_path):
     _post_webhook(client, _upsert("1203630@g.us", "grupo"))
     log = tmp_path / "evolution_webhook.jsonl"
     assert log.is_file(), "every drop must leave a reason in the log"
-    assert "filtered_out" in log.read_text()
+    assert "policy" in log.read_text()
 
 
 # --- job endpoints ----------------------------------------------------------

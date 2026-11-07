@@ -7,7 +7,14 @@ import os
 from datetime import datetime, timezone
 from typing import Any
 
-from services.contact_filesystem import contact_dir, is_direct_jid, list_contact_dirs, memory_enabled, sanitize_jid
+from services.contact_filesystem import (
+    contact_dir,
+    is_direct_jid,
+    list_contact_dirs,
+    memory_enabled,
+    reading_blocked,
+    sanitize_jid,
+)
 
 DEFAULT_LIMIT = 15
 MAX_LIMIT = 50
@@ -51,6 +58,8 @@ def _candidates() -> list[tuple[datetime, str]]:
         if sanitize_jid(canon) != jid or jid in seen:
             continue  # a non-canonical dir; its canonical sibling is the one to learn
         seen.add(jid)
+        if reading_blocked(jid):
+            continue
         newest = _newest_timeline_ts(jid)
         if newest is None:
             continue

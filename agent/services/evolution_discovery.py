@@ -257,14 +257,22 @@ def _parse_msg_ts(ts: str) -> datetime | None:
 
 
 def _group_whitelist() -> set[str]:
-    raw = os.getenv("EVI_WHATSAPP_GROUP_WHITELIST", "").strip()
-    return {p.strip() for p in raw.split(",") if p.strip()}
+    """Groups the contact policy lets in (ingest=True rows); empty if the policy is unreadable."""
+    from services import contact_policy
+    from services.soft_fail import soft_fail
+
+    try:
+        return {r["jid"] for r in contact_policy.list_restricted() if r["kind"] == "group"}
+    except Exception as exc:  # noqa: BLE001
+        soft_fail("evolution_discovery.group_policy", exc)
+        return set()
 
 
 def groups_enabled() -> bool:
-    """True when some group chat can be listed (whitelist, or groups not skipped)."""
-    skip = os.getenv("EVI_WHATSAPP_SKIP_GROUPS", "true").lower() in ("1", "true", "yes")
-    return bool(_group_whitelist()) or not skip
+    """True when some group chat can be listed (policy row with ingest, or groups not skipped)."""
+    from services import contact_policy
+
+    return contact_policy.default_ingest("group") or bool(_group_whitelist())
 
 
 def _recent_rows_for_chat(
@@ -342,13 +350,9 @@ def fetch_recent_whatsapp_messages(
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     client = EvolutionClient()
     per_chat = int(os.getenv("EVI_WHATSAPP_RECENT_MSG_PER_CHAT", "15"))
-    whitelist = _group_whitelist()
-    skip_groups = os.getenv("EVI_WHATSAPP_SKIP_GROUPS", "true").lower() in (
-        "1",
-        "true",
-        "yes",
-    )
+    from services import contact_policy
 
+    contact_policy.prefetch()
     include_channels = os.getenv("EVI_WHATSAPP_INCLUDE_CHANNELS", "false").lower() in (
         "1",
         "true",
@@ -375,7 +379,7 @@ def fetch_recent_whatsapp_messages(
         for chat in chats:
             jid = chat["jid"]
             is_group = "@g.us" in jid
-            if is_group and skip_groups and jid not in whitelist:
+            if not contact_policy.ingest_allowed(jid):
                 continue
             if groups_only and not is_group:
                 continue

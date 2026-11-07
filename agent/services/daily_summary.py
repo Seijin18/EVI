@@ -84,7 +84,9 @@ def build_summary_markdown(
 ) -> str:
     day_s = _today_str(day)
     root = ensure_contact(jid, label=label)
-    timeline = _read_timeline(root / "timeline.jsonl")
+    from services.contact_filesystem import reading_blocked
+
+    timeline = [] if reading_blocked(jid) else _read_timeline(root / "timeline.jsonl")
     day_entries = [e for e in timeline if _local_day(str(e.get("ts", ""))) == day_s]
     scheduled = [
         r

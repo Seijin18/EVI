@@ -34,13 +34,18 @@ _cache: Dict[str, tuple[float, Dict[str, Any] | None]] = {}
 _gen = 0  # bumped by set_policy; a read started before a bump must not populate the cache
 _seeded = False
 _next_seed_try = 0.0
+_BREAKER_S = 5.0  # after a DB error, no new DB attempt for this long
+_db_down_until = 0.0
+_prefetch_exp = 0.0  # while fresh, a JID absent from the cache means "no row"
 
 
 def reset_cache() -> None:
-    """Drop the cache and re-arm the env seed (tests)."""
-    global _seeded, _gen, _next_seed_try
+    """Drop the cache and re-arm the env seed and breaker (tests)."""
+    global _seeded, _gen, _next_seed_try, _db_down_until, _prefetch_exp
     with _lock:
         _cache.clear()
+        _db_down_until = 0.0
+        _prefetch_exp = 0.0
         _seeded = False
         _next_seed_try = 0.0
         _gen += 1
@@ -66,8 +71,12 @@ def _skip_groups() -> bool:
     return os.getenv("EVI_WHATSAPP_SKIP_GROUPS", "true").lower() in ("1", "true", "yes")
 
 
-def _default_ingest(kind: str) -> bool:
+def default_ingest(kind: str) -> bool:
+    """Ingest verdict for a JID of this kind with no policy row."""
     return kind == "direct" or not _skip_groups()
+
+
+_default_ingest = default_ingest  # internal alias
 
 
 def _default_send(kind: str) -> bool:
@@ -114,6 +123,43 @@ def _store(jid: str, row: Dict[str, Any] | None, now: float) -> None:
     _cache[jid] = (now + _TTL_S, row)
 
 
+def _trip_breaker() -> None:
+    global _db_down_until
+    with _lock:
+        _db_down_until = time.monotonic() + _BREAKER_S
+
+
+def prefetch() -> None:
+    """Load every policy row with ONE query into the cache (never raises).
+
+    While that snapshot is fresh a JID without a row resolves to "no row" without
+    touching the DB. Discarded if set_policy ran meanwhile (generation counter)."""
+    global _prefetch_exp
+    now = time.monotonic()
+    with _lock:
+        gen = _gen
+        if now < _db_down_until:
+            return
+    _ensure_seeded()
+    try:
+        import db
+
+        db.init_db()
+        rows = db.list_contact_policies()
+    except Exception as exc:  # noqa: BLE001
+        soft_fail("contact_policy.prefetch", exc)
+        _trip_breaker()
+        return
+    with _lock:
+        if _gen != gen:
+            return
+        _cache.clear()
+        for r in rows[:_MAX_CACHE]:
+            _cache[r["jid"]] = (now + _TTL_S, r)
+        # A truncated snapshot is never "complete": absent JIDs must still hit the DB.
+        _prefetch_exp = now + _TTL_S if len(rows) <= _MAX_CACHE else 0.0
+
+
 def _row(jid: str) -> Dict[str, Any] | None:
     """Row for a JID: fresh cache, else DB, else the last known (expired) value.
 
@@ -124,6 +170,13 @@ def _row(jid: str) -> Dict[str, Any] | None:
         gen = _gen
         if hit and hit[0] > now:
             return hit[1]
+        if not hit and now < _prefetch_exp:
+            return None
+        down = now < _db_down_until
+    if down:
+        if hit:
+            return hit[1]
+        raise RuntimeError("contact_policy: DB unavailable (circuit breaker open)")
     _ensure_seeded()
     try:
         import db
@@ -131,6 +184,7 @@ def _row(jid: str) -> Dict[str, Any] | None:
         db.init_db()
         row = db.get_contact_policy(jid)
     except Exception:
+        _trip_breaker()
         if hit:
             return hit[1]
         raise
@@ -218,3 +272,37 @@ def list_restricted() -> List[Dict[str, Any]]:
         if keep:
             out.append(r)
     return out
+
+
+def merge_alias(lid: str, phone_jid: str) -> None:
+    """A learned alias lid -> phone: fold a policy row saved under the lid into the phone's.
+
+    The most restrictive wins (ingest/send False if either row has it False; no phone row
+    counts as the direct default, i.e. allowed); the lid row is removed. Idempotent and
+    never raises."""
+    global _gen, _prefetch_exp
+    try:
+        import db
+
+        db.init_db()
+        row = db.get_contact_policy(lid)
+        if row is None:
+            return
+        prow = db.get_contact_policy(phone_jid)
+        ingest = bool(row["ingest"]) and (bool(prow["ingest"]) if prow else True)
+        send = bool(row["send"]) and (bool(prow["send"]) if prow else True)
+        label = (prow or {}).get("label") or row.get("label")
+        db.upsert_contact_policy(phone_jid, "direct", ingest, send, label=label, updated_by="alias-merge")
+        db.delete_contact_policy(lid)
+        with _lock:
+            _gen += 1
+            _cache.pop(lid, None)
+            _prefetch_exp = 0.0
+            _store(
+                phone_jid,
+                {"jid": phone_jid, "kind": "direct", "ingest": ingest, "send": send,
+                 "label": label, "updated_by": "alias-merge"},
+                time.monotonic(),
+            )
+    except Exception as exc:  # noqa: BLE001
+        soft_fail("contact_policy.merge_alias", exc)

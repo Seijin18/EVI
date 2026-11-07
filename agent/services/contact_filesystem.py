@@ -167,8 +167,24 @@ def list_contact_dirs() -> list[Path]:
     return sorted(p for p in base.iterdir() if p.is_dir() and ".merged-" not in p.name)
 
 
+def reading_blocked(jid: str) -> bool:
+    """True when the contact policy stops reading this contact (ingest=False).
+
+    Stored history stays on disk but never reaches an LLM until the policy is lifted."""
+    from services import contact_policy
+
+    return bool(jid) and not contact_policy.ingest_allowed(jid)
+
+
 def read_timeline_tail(jid: str, limit: int = 5) -> list[dict[str, Any]]:
-    """Last N timeline entries for LLM extract context."""
+    """Last N timeline entries for LLM extract context (empty for a blocked contact)."""
+    if reading_blocked(jid):
+        return []
+    return read_timeline_tail_raw(jid, limit)
+
+
+def read_timeline_tail_raw(jid: str, limit: int = 5) -> list[dict[str, Any]]:
+    """Policy-blind variant for internal maintenance (merge, purge); never feed an LLM."""
     if not memory_enabled() or not jid:
         return []
     path = contact_dir(jid) / "timeline.jsonl"
@@ -185,7 +201,14 @@ def read_timeline_tail(jid: str, limit: int = 5) -> list[dict[str, Any]]:
 
 
 def read_timeline_since(jid: str, *, days: int = 30, limit: int = 100) -> list[dict[str, Any]]:
-    """Timeline entries from the last N days (newest last)."""
+    """Timeline entries from the last N days (newest last; empty for a blocked contact)."""
+    if reading_blocked(jid):
+        return []
+    return read_timeline_since_raw(jid, days=days, limit=limit)
+
+
+def read_timeline_since_raw(jid: str, *, days: int = 30, limit: int = 100) -> list[dict[str, Any]]:
+    """Policy-blind variant for internal maintenance; never feed an LLM."""
     if not memory_enabled() or not jid or days < 1:
         return []
     from datetime import datetime, timedelta, timezone
@@ -217,7 +240,7 @@ def read_timeline_since(jid: str, *, days: int = 30, limit: int = 100) -> list[d
 
 def read_summaries_since(jid: str, *, days: int = 30) -> list[tuple[str, str]]:
     """Daily summary files (date, content) within the last N days."""
-    if not memory_enabled() or not jid or days < 1:
+    if not memory_enabled() or not jid or days < 1 or reading_blocked(jid):
         return []
     from datetime import date, datetime, timedelta
     from zoneinfo import ZoneInfo
@@ -283,7 +306,7 @@ def update_contact_label(jid: str, label: str) -> bool:
 
 
 def read_profile_excerpt(jid: str, max_chars: int = 800) -> str:
-    if not memory_enabled() or not jid:
+    if not memory_enabled() or not jid or reading_blocked(jid):
         return ""
     profile = contact_dir(jid) / "profile.md"
     if not profile.is_file():

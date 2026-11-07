@@ -16,6 +16,15 @@ from services.whatsapp_llm_extract import try_llm_extract  # noqa: E402
 from services.workspace import read_bootstrap_file  # noqa: E402
 
 @pytest.fixture(autouse=True)
+def _policy_allows_directs(monkeypatch):
+    """No policy DB in unit tests: direct contacts in, groups out."""
+    monkeypatch.setattr(
+        "services.contact_policy.ingest_allowed", lambda jid: not jid.endswith("@g.us")
+    )
+    monkeypatch.setattr("services.contact_policy.prefetch", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_summary_cache(monkeypatch):
     whatsapp_activity.reset_summary_cache()
     monkeypatch.delenv("EVI_CONTACT_MEMORY_DIR", raising=False)
@@ -214,7 +223,11 @@ def test_scn_wa_recent_01_directs_from_local_without_evolution(tmp_path, monkeyp
 def test_scn_wa_recent_02_group_over_budget_is_dropped_with_note(tmp_path, monkeypatch):
     _seed(tmp_path, monkeypatch)
     _stub_registry(monkeypatch)
-    monkeypatch.setenv("EVI_WHATSAPP_GROUP_WHITELIST", GROUP)
+    monkeypatch.setattr("services.contact_policy.ingest_allowed", lambda jid: jid == GROUP or not jid.endswith("@g.us"))
+    monkeypatch.setattr(
+        "services.contact_policy.list_restricted",
+        lambda: [{"jid": GROUP, "kind": "group", "ingest": True, "send": False}],
+    )
     monkeypatch.setenv("EVI_WHATSAPP_FETCH_BUDGET_SEC", "0.5")
     fake = SlowEvolution(with_group=True, group_hangs=True)
     t0 = time.monotonic()
@@ -231,7 +244,11 @@ def test_scn_wa_recent_02_group_over_budget_is_dropped_with_note(tmp_path, monke
 def test_whitelisted_group_answered_in_budget_is_listed(tmp_path, monkeypatch):
     _seed(tmp_path, monkeypatch)
     _stub_registry(monkeypatch)
-    monkeypatch.setenv("EVI_WHATSAPP_GROUP_WHITELIST", GROUP)
+    monkeypatch.setattr("services.contact_policy.ingest_allowed", lambda jid: jid == GROUP or not jid.endswith("@g.us"))
+    monkeypatch.setattr(
+        "services.contact_policy.list_restricted",
+        lambda: [{"jid": GROUP, "kind": "group", "ingest": True, "send": False}],
+    )
     fake = SlowEvolution(with_group=True)
     with patch("services.evolution_discovery.EvolutionClient", fake):
         out = whatsapp_activity.list_recent_whatsapp(days=1)
@@ -277,3 +294,32 @@ def test_scn_wa_recent_03_summary_cached_until_newer_message(tmp_path, monkeypat
         assert llm.invoke.call_count == 2
         whatsapp_activity.summarize_whatsapp(days=2)  # other period -> other key
         assert llm.invoke.call_count == 3
+
+
+def _block_first_direct(monkeypatch):
+    monkeypatch.setattr(
+        "services.contact_policy.ingest_allowed",
+        lambda jid: jid != DIRECTS[0] and not jid.endswith("@g.us"),
+    )
+
+
+def test_blocked_direct_contact_is_not_listed_local_first(tmp_path, monkeypatch):
+    """SCN-POL-02: ingest=false stops reading for the LLM, local-store mode."""
+    _seed(tmp_path, monkeypatch)
+    _stub_registry(monkeypatch)
+    _block_first_direct(monkeypatch)
+    out = whatsapp_activity.list_recent_whatsapp(days=1)
+    assert "oi 0" not in out and "oi 1" in out and "oi 2" in out
+
+
+def test_blocked_direct_contact_is_not_listed_evolution_mode(tmp_path, monkeypatch):
+    _seed(tmp_path, monkeypatch)
+    _stub_registry(monkeypatch)
+    _block_first_direct(monkeypatch)
+    monkeypatch.setenv("EVI_WHATSAPP_LOCAL_FIRST", "false")
+    fake = SlowEvolution()
+    fake.release.set()
+    with patch("services.evolution_discovery.EvolutionClient", fake):
+        whatsapp_activity.list_recent_whatsapp(days=1)
+    assert DIRECTS[0] not in fake.requested, "a blocked chat is never even requested"
+    assert DIRECTS[1] in fake.requested

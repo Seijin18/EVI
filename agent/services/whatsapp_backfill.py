@@ -29,8 +29,11 @@ class BackfillResult:
     skipped_empty: int = 0
     skipped_evi: int = 0
     error: str = ""
+    blocked: bool = False
 
     def summary(self, label: str, days: int) -> str:
+        if self.blocked:
+            return f"Leitura bloqueada para este contato («{label}»): nada foi importado."
         if self.error and self.fetched == 0:
             return f"Não consegui buscar mensagens de «{label}» na Evolution: {self.error}"
         parts = [
@@ -73,6 +76,15 @@ def _format_preview(msg, *, label: str) -> str:
     return f"[{who}] {text}"
 
 
+def _blocked_result(jid: str) -> BackfillResult | None:
+    """A result explaining the block (no error) when the policy stops reading this JID."""
+    from services import contact_policy
+
+    if contact_policy.ingest_allowed(jid):
+        return None
+    return BackfillResult(blocked=True)
+
+
 def backfill_contact_messages(
     jid: str,
     *,
@@ -84,6 +96,8 @@ def backfill_contact_messages(
     result = BackfillResult()
     days = max(1, min(int(days), 90))
 
+    if (blocked := _blocked_result(jid)) is not None:
+        return blocked
     if not memory_enabled():
         result.error = "EVI_CONTACT_MEMORY_DIR não configurado"
         return result
@@ -162,6 +176,8 @@ def backfill_from_evolution_log(
     """Replay ingest lines from evolution_webhook.jsonl when Evolution cache lags."""
     result = BackfillResult()
     days = max(1, min(int(days), 30))
+    if jid and (blocked := _blocked_result(jid)) is not None:
+        return blocked
     if not memory_enabled() or not jid:
         result.error = "EVI_CONTACT_MEMORY_DIR não configurado"
         return result
@@ -232,7 +248,7 @@ def backfill_contact_full(
 ) -> BackfillResult:
     """Evolution findMessages then webhook log fallback."""
     api = backfill_contact_messages(jid, label=label, days=days)
-    if api.appended > 0:
+    if api.blocked or api.appended > 0:
         return api
     log = backfill_from_evolution_log(jid, label=label, days=days)
     log.fetched += api.fetched

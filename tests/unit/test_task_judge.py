@@ -339,6 +339,7 @@ def client(monkeypatch, tmp_path):
 
     monkeypatch.setenv("EVI_API_KEY", "")
     monkeypatch.setenv("EVI_LOG_DIR", str(tmp_path))
+    monkeypatch.setattr("services.contact_policy.ingest_allowed", lambda jid: True)  # no policy DB in unit tests
     monkeypatch.setenv("EVI_WHATSAPP_CONTROL_JIDS", "")
     monkeypatch.setenv("DATABASE_URL", "postgresql://x")
     monkeypatch.setenv("EVI_REPLY_DEBTS_ENABLED", "true")

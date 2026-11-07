@@ -241,8 +241,16 @@ def numbered(profile: Profile) -> tuple[list[tuple[str, str, str | None]], list[
     return facts, items
 
 
+def cf_reading_blocked(jid: str) -> bool:
+    from services.contact_filesystem import reading_blocked
+
+    return reading_blocked(jid)
+
+
 def read_contact_knowledge(jid: str, max_chars: int = 1200) -> str:
     """Facts, open items and user notes, without header metadata, within max_chars."""
+    if cf_reading_blocked(jid):
+        return ""
     profile = read_knowledge(jid)
     if profile is None:
         return ""

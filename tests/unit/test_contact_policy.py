@@ -19,6 +19,7 @@ class FakeDB:
     def __init__(self):
         self.rows = {}
         self.gets = 0
+        self.lists = 0
         self.fail = False
 
     def init_db(self):
@@ -36,7 +37,13 @@ class FakeDB:
         self.rows[jid] = {"jid": jid, "kind": kind, "ingest": ingest, "send": send, "label": label, "updated_by": updated_by}
         return True
 
+    def delete_contact_policy(self, jid):
+        return self.rows.pop(jid, None) is not None
+
     def list_contact_policies(self):
+        if self.fail:
+            raise RuntimeError("db down")
+        self.lists += 1
         return list(self.rows.values())
 
 
@@ -245,3 +252,110 @@ def test_list_restricted(fdb):
     cp.set_policy(GROUP, ingest=True, by="t")
     cp.set_policy(GROUP2, by="t")  # group default blocked: not listed
     assert {r["jid"] for r in cp.list_restricted()} == {PHONE, GROUP}
+
+
+def test_default_ingest_is_public(fdb, monkeypatch):
+    assert cp.default_ingest("direct") and not cp.default_ingest("group")
+    monkeypatch.setenv("EVI_WHATSAPP_SKIP_GROUPS", "false")
+    assert cp.default_ingest("group")
+
+
+def test_prefetch_loads_all_rows_with_one_query(fdb):
+    fdb.rows[PHONE] = {"jid": PHONE, "kind": "direct", "ingest": False, "send": True, "label": None, "updated_by": "t"}
+    cp.prefetch()
+    assert fdb.lists == 1
+    jids = [PHONE, GROUP, GROUP2, "5511111110000@s.whatsapp.net", "5511111110001@s.whatsapp.net"]
+    verdicts = [cp.ingest_allowed(j) for j in jids]
+    assert verdicts == [False, False, False, True, True]
+    assert fdb.gets == 0 and fdb.lists == 1, "N JIDs answered from the snapshot"
+
+
+def test_prefetch_discarded_after_set_policy_race(fdb, monkeypatch):
+    orig = fdb.list_contact_policies
+
+    def racing():
+        out = orig()
+        cp.set_policy(PHONE, ingest=False, by="t")  # bumps the generation mid-prefetch
+        return out
+
+    fdb.list_contact_policies = racing
+    cp.prefetch()
+    assert not cp.ingest_allowed(PHONE), "the newer set_policy row wins"
+
+
+def test_prefetch_never_raises_when_db_is_down(fdb):
+    fdb.fail = True
+    cp.prefetch()
+    assert not cp.ingest_allowed(PHONE), "unseen JID fails closed"
+
+
+class _Clock:
+    t = 1000.0
+
+    def monotonic(self):
+        return self.t
+
+
+def test_circuit_breaker_stops_reconnecting_then_recovers(fdb, monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(cp, "time", clock)
+    calls = {"n": 0}
+    orig = fdb.get_contact_policy
+
+    def counting(jid):
+        calls["n"] += 1
+        return orig(jid)
+
+    fdb.get_contact_policy = counting
+    fdb.fail = True
+    assert not cp.ingest_allowed(PHONE)  # first error trips the breaker
+    n = calls["n"]
+    assert not cp.ingest_allowed("5511222220000@s.whatsapp.net")
+    assert not cp.ingest_allowed(GROUP)
+    fdb.fail = False
+    assert calls["n"] == n, "no DB attempt inside the window"
+    assert not cp.ingest_allowed(PHONE), "still closed inside the window"
+    clock.t += 6.0
+    assert cp.ingest_allowed(PHONE), "after the window the DB is tried again"
+    assert fdb.gets >= 1
+
+
+def test_breaker_uses_last_known_row_inside_window(fdb, monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(cp, "time", clock)
+    fdb.rows[PHONE] = {"jid": PHONE, "kind": "direct", "ingest": False, "send": True, "label": None, "updated_by": "t"}
+    assert not cp.ingest_allowed(PHONE)
+    clock.t += 100.0  # entry expired
+    fdb.fail = True
+    assert not cp.ingest_allowed(PHONE)  # DB error -> stale row (blocked)
+    fdb.fail = False
+    fdb.rows.pop(PHONE)
+    assert not cp.ingest_allowed(PHONE), "breaker open: stale row still used"
+
+
+def test_truncated_prefetch_snapshot_is_never_complete(fdb, monkeypatch):
+    monkeypatch.setattr(cp, "_MAX_CACHE", 2)
+    for i in range(3):
+        j = f"551100000000{i}@s.whatsapp.net"
+        fdb.rows[j] = {"jid": j, "kind": "direct", "ingest": False, "send": True, "label": None, "updated_by": "t"}
+    cp.prefetch()
+    assert fdb.lists == 1
+    assert cp._prefetch_exp == 0.0
+    assert not cp.ingest_allowed("5511000000002@s.whatsapp.net"), "row beyond the cap read from the DB"
+    assert fdb.gets >= 1
+
+
+def test_merge_alias_moves_lid_row_to_phone_most_restrictive_wins(fdb):
+    fdb.rows[LID] = {"jid": LID, "kind": "direct", "ingest": False, "send": True, "label": "X", "updated_by": "u"}
+    fdb.rows[PHONE] = {"jid": PHONE, "kind": "direct", "ingest": True, "send": False, "label": None, "updated_by": "u"}
+    cp.merge_alias(LID, PHONE)
+    assert LID not in fdb.rows
+    assert fdb.rows[PHONE]["ingest"] is False and fdb.rows[PHONE]["send"] is False
+    assert not cp.ingest_allowed(PHONE) and not cp.send_allowed(PHONE)
+    cp.merge_alias(LID, PHONE)  # idempotent
+    assert not cp.ingest_allowed(PHONE)
+
+
+def test_merge_alias_never_raises(fdb):
+    fdb.fail = True
+    cp.merge_alias(LID, PHONE)

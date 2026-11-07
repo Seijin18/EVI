@@ -18,6 +18,7 @@ class ReplayResult:
     extracted: int = 0
     queued: int = 0
     skipped_existing: int = 0
+    blocked: bool = False
 
     def summary(self) -> str:
         return (
@@ -109,7 +110,12 @@ def replay_commitments_from_evolution_log(
     """Scan webhook ingest log and queue commitments not yet in Postgres."""
     from services.whatsapp_llm_extract import extract_commitment_with_fallback
 
+    from services import contact_policy
+
     result = ReplayResult()
+    if jid and not contact_policy.ingest_allowed(jid):
+        result.blocked = True  # reading stopped for this contact: log not even opened
+        return result
     days = max(1, min(int(days), 90))
     log_path = log_path or Path(os.getenv("EVI_LOG_DIR", "/logs")) / "evolution_webhook.jsonl"
     if not log_path.is_file():
@@ -130,6 +136,8 @@ def replay_commitments_from_evolution_log(
             continue
         sender = row.get("sender") or ""
         if jid and sender != jid:
+            continue
+        if not jid and not contact_policy.ingest_allowed(sender):
             continue
         source_id = str(row.get("source_id") or "")
         if not source_id or source_id in seen_source_ids:

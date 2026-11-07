@@ -466,6 +466,47 @@ def telegram_webhook(
     )
 
 
+_SENDER_HASH_RANDOM = os.urandom(32)
+
+
+def _sender_hash_key() -> bytes:
+    """Local secret for the drop trace's sender hash: EVI_API_KEY, else a per-process key."""
+    key = os.getenv("EVI_API_KEY", "")
+    return key.encode("utf-8") if key else _SENDER_HASH_RANDOM
+
+
+def _policy_ingest_ok(msg, event: str, log_path, ts: str) -> bool:
+    """Ingestion gate (evi-contact-policy): False drops the message with a text-free trace."""
+    import hashlib
+    import hmac
+
+    from services import contact_policy
+    from services.log_retention import append_jsonl
+
+    reason = ""
+    try:
+        if contact_policy.ingest_allowed(msg.sender):
+            return True
+        reason = "policy"
+    except Exception as exc:  # noqa: BLE001
+        soft_fail("main.evolution_webhook.policy", exc)
+        reason = "policy_error"
+    append_jsonl(
+        log_path,
+        {
+            "ts": ts,
+            "step": "drop",
+            "event": event,
+            "reason": reason,
+            "is_group": msg.is_group,
+            "sender_hash": hmac.new(
+                _sender_hash_key(), (msg.sender or "").encode("utf-8"), hashlib.sha256
+            ).hexdigest()[:12],
+        },
+    )
+    return False
+
+
 @app.post("/webhooks/evolution")
 def evolution_webhook(
     body: Dict[str, Any],
@@ -504,8 +545,12 @@ def evolution_webhook(
         process_whatsapp_control_message,
     )
 
+    from services import contact_policy
+
+    contact_policy.prefetch()  # one query for the whole batch
     control_jids = parse_control_jids()
     control_results: list[dict] = []
+    policy_dropped = 0
     ingest_raw = []
     audio_activity = []
     for msg in raw:
@@ -589,6 +634,9 @@ def evolution_webhook(
                     "error": result.get("error"),
                 },
             )
+        elif not _policy_ingest_ok(msg, event, log_path, ts):
+            policy_dropped += 1
+            continue  # SCN-POL-01/02: the whole conversation is dropped, no text kept
         elif msg.kind == "audio":
             # Third-party voice notes: never downloaded or transcribed (SCN-VOICE-05).
             # Only recorded as inbound activity ("[áudio]") for reply debts.
@@ -644,7 +692,11 @@ def evolution_webhook(
         if event == "messages.upsert" and len(raw) == 0:
             entry["hint"] = "parser_empty_text_or_unsupported_type"
         elif event == "messages.upsert" and len(raw) > 0 and filter_stats["received"] == 0:
-            entry["hint"] = "all_control_channel"
+            entry["hint"] = (
+                "all_policy_dropped"
+                if policy_dropped == len(raw)
+                else "all_control_channel"
+            )
         append_jsonl(log_path, entry)
     rows = [c.to_golden_row() for c in commitments]
     queued_ids: list[int] = []

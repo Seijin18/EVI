@@ -12,9 +12,9 @@ def _contact_profile_block(jid: str | None) -> str:
     if not jid:
         return ""
     try:
-        from services.contact_filesystem import contact_dir, memory_enabled
+        from services.contact_filesystem import contact_dir, memory_enabled, reading_blocked
 
-        if not memory_enabled():
+        if not memory_enabled() or reading_blocked(jid):
             return ""
         profile = contact_dir(jid) / "profile.md"
         if not profile.is_file():

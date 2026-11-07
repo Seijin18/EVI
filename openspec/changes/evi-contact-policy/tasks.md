@@ -5,7 +5,7 @@
   - Files: `agent/db.py`, `agent/services/contact_policy.py`, `tests/unit/test_contact_policy.py`, `tests/unit/test_db.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_contact_policy.py tests/unit/test_db.py -q`
 
-- [ ] 1.2 Portão de ingestão no webhook antes de estado/promessas/timeline; trace `reason: policy` sem texto; filtro de grupos e discovery passam a usar a política
+- [x] 1.2 Portão de ingestão no webhook antes de estado/promessas/timeline; trace `reason: policy` sem texto; filtro de grupos e discovery passam a usar a política
   - SCN-POL-01, SCN-POL-02
   - Files: `agent/main.py`, `agent/services/evolution_filter.py`, `agent/services/evolution_discovery.py`, `tests/unit/test_evolution_filter.py`, `tests/unit/test_main_endpoints.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_evolution_filter.py tests/unit/test_main_endpoints.py -q` e `./scripts/evi-test evolution`

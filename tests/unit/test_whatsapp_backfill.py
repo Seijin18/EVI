@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 _agent = Path(__file__).resolve().parents[2] / "agent"
 sys.path.insert(0, str(_agent))
 
@@ -14,6 +16,15 @@ from services.whatsapp_backfill import backfill_contact_messages  # noqa: E402
 
 FIX = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "evolution"
 
+
+
+@pytest.fixture(autouse=True)
+def _policy_allows_directs(monkeypatch):
+    """No policy DB in unit tests: direct contacts in, groups out."""
+    monkeypatch.setattr(
+        "services.contact_policy.ingest_allowed", lambda jid: not jid.endswith("@g.us")
+    )
+    monkeypatch.setattr("services.contact_policy.prefetch", lambda: None)
 
 def test_parse_find_messages_fixture():
     raw = json.loads((FIX / "find_messages.json").read_text(encoding="utf-8"))
@@ -130,3 +141,23 @@ if __name__ == "__main__":
     test_backfill_appends_timeline()
     test_backfill_dedupes()
     print("ok")
+
+
+def test_backfill_blocked_contact_writes_nothing_and_explains(monkeypatch, tmp_path):
+    """SCN-POL-02: reading stopped for this contact; no error, no timeline."""
+    from services.whatsapp_backfill import backfill_contact_full
+
+    monkeypatch.setenv("EVI_CONTACT_MEMORY_DIR", str(tmp_path))
+    jid = "5516992657231@s.whatsapp.net"
+    monkeypatch.setattr("services.contact_policy.ingest_allowed", lambda j: False)
+
+    class Boom:
+        def find_messages(self, *a, **k):
+            raise AssertionError("Evolution must not be queried for a blocked contact")
+
+    with patch("services.whatsapp_backfill.EvolutionClient", Boom):
+        for fn in (backfill_contact_messages, backfill_contact_full):
+            r = fn(jid, label="Leo", days=7)
+            assert r.appended == 0 and r.fetched == 0 and not r.error
+            assert "Leitura bloqueada para este contato" in r.summary("Leo", 7)
+    assert not (tmp_path / "contacts" / jid).exists()

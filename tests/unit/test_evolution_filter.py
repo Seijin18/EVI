@@ -24,6 +24,13 @@ def _group_msg(jid: str = GROUP_JID, msg_id: str = "g1") -> IncomingMessage:
     )
 
 
+def _policy(allowed: set[str]):
+    """Mock the policy: only the given JIDs may be ingested (SCN-WA-06/07)."""
+    return patch(
+        "services.contact_policy.ingest_allowed", side_effect=lambda jid: jid in allowed
+    )
+
+
 def _env(**overrides: str):
     base = {
         "EVI_WHATSAPP_SKIP_GROUPS": "true",
@@ -34,8 +41,9 @@ def _env(**overrides: str):
 
 
 def test_skips_groups_by_default(tmp_path):
+    """SCN-WA-07: a group with no policy row is dropped as a group."""
     env = {"EVI_WHATSAPP_SKIP_GROUPS": "true", "EVI_WHATSAPP_DEDUPE_IDS": "false"}
-    with patch.dict(os.environ, env, clear=True):
+    with patch.dict(os.environ, env, clear=True), _policy(set()):
         kept, stats, dropped = filter_for_processing([_group_msg()], log_dir=tmp_path)
 
     assert kept == []
@@ -45,7 +53,8 @@ def test_skips_groups_by_default(tmp_path):
 
 
 def test_whitelisted_group_passes(tmp_path):
-    with _env(EVI_WHATSAPP_GROUP_WHITELIST=GROUP_JID):
+    """SCN-WA-06: a group the policy lets in is retained."""
+    with _env(), _policy({GROUP_JID}):
         kept, stats, dropped = filter_for_processing([_group_msg()], log_dir=tmp_path)
 
     assert len(kept) == 1
@@ -55,12 +64,19 @@ def test_whitelisted_group_passes(tmp_path):
 
 
 def test_non_whitelisted_group_still_skipped(tmp_path):
-    with _env(EVI_WHATSAPP_GROUP_WHITELIST=GROUP_JID):
+    with _env(), _policy({GROUP_JID}):
         kept, stats, dropped = filter_for_processing([_group_msg(jid=OTHER_GROUP)], log_dir=tmp_path)
 
     assert kept == []
     assert stats["skipped_group"] == 1
     assert dropped[0]["reason"] == "group"
+
+
+def test_group_decision_ignores_env_whitelist(tmp_path):
+    """The env whitelist alone no longer decides; the policy does."""
+    with _env(EVI_WHATSAPP_GROUP_WHITELIST=GROUP_JID), _policy(set()):
+        kept, stats, dropped = filter_for_processing([_group_msg()], log_dir=tmp_path)
+    assert kept == [] and dropped[0]["reason"] == "group"
 
 
 def test_skips_missing_timestamp(tmp_path):
@@ -140,3 +156,58 @@ def test_claim_message_id_still_dedupes(tmp_path, monkeypatch):
     assert ef.claim_message_id("msg-1", log_dir=tmp_path) is True
     assert ef.claim_message_id("msg-1", log_dir=tmp_path) is False
     assert ef.claim_message_id("msg-2", log_dir=tmp_path) is True
+
+
+def test_discovery_reads_the_policy_not_the_env(monkeypatch):
+    """evolution_discovery lists groups from the contact policy (SCN-WA-06)."""
+    from services import evolution_discovery as ed
+
+    monkeypatch.setenv("EVI_WHATSAPP_GROUP_WHITELIST", OTHER_GROUP)
+    monkeypatch.setenv("EVI_WHATSAPP_SKIP_GROUPS", "true")
+    rows = [
+        {"jid": GROUP_JID, "kind": "group", "ingest": True, "send": False},
+        {"jid": "5511@s.whatsapp.net", "kind": "direct", "ingest": False, "send": True},
+    ]
+    with patch("services.contact_policy.list_restricted", return_value=rows):
+        assert ed._group_whitelist() == {GROUP_JID}
+        assert ed.groups_enabled() is True
+    with patch("services.contact_policy.list_restricted", return_value=[]):
+        assert ed._group_whitelist() == set()
+        assert ed.groups_enabled() is False
+    with patch("services.contact_policy.list_restricted", side_effect=RuntimeError("db")):
+        assert ed._group_whitelist() == set()
+
+
+def test_skip_groups_false_frees_groups_for_filter_and_discovery(tmp_path, monkeypatch, real_policy):
+    """EVI_WHATSAPP_SKIP_GROUPS=false = all groups liberated (real policy, DB stubbed)."""
+    import sys
+
+    from services import contact_policy as cp
+    from services import evolution_discovery as ed
+
+    class NoRows:
+        def init_db(self):
+            pass
+
+        def get_contact_policy(self, jid):
+            return None
+
+        def upsert_contact_policy(self, *a, **k):
+            return False
+
+        def list_contact_policies(self):
+            return []
+
+    monkeypatch.setitem(sys.modules, "db", NoRows())
+    for k in ("EVI_WHATSAPP_GROUP_WHITELIST", "EVI_WHATSAPP_CONTROL_JIDS"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("EVI_WHATSAPP_DEDUPE_IDS", "false")
+    cp.reset_cache()
+    monkeypatch.setenv("EVI_WHATSAPP_SKIP_GROUPS", "true")
+    assert ed.groups_enabled() is False
+    assert filter_for_processing([_group_msg()], log_dir=tmp_path)[0] == []
+    cp.reset_cache()
+    monkeypatch.setenv("EVI_WHATSAPP_SKIP_GROUPS", "false")
+    assert ed.groups_enabled() is True
+    assert len(filter_for_processing([_group_msg()], log_dir=tmp_path)[0]) == 1
+    cp.reset_cache()

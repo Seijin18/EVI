@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Iterable, List, Tuple, TypedDict
 
+from services import contact_policy
 from services.message_sources import IncomingMessage
 
 
@@ -117,13 +118,6 @@ def claim_message_id(msg_id: str, *, log_dir: Path | None = None) -> bool:
     return True
 
 
-def _parse_group_whitelist() -> set[str]:
-    raw = os.getenv("EVI_WHATSAPP_GROUP_WHITELIST", "").strip()
-    if not raw:
-        return set()
-    return {part.strip() for part in raw.split(",") if part.strip()}
-
-
 def filter_for_processing(
     messages: List[IncomingMessage],
     *,
@@ -137,12 +131,6 @@ def filter_for_processing(
         "true",
         "yes",
     )
-    skip_groups = os.getenv("EVI_WHATSAPP_SKIP_GROUPS", "true").lower() in (
-        "1",
-        "true",
-        "yes",
-    )
-    group_whitelist = _parse_group_whitelist()
     dedupe = os.getenv("EVI_WHATSAPP_DEDUPE_IDS", "true").lower() in (
         "1",
         "true",
@@ -198,7 +186,7 @@ def filter_for_processing(
             stats["skipped_from_me"] += 1
             _drop(msg, "from_me")
             continue
-        if skip_groups and msg.is_group and msg.sender not in group_whitelist:
+        if msg.is_group and not contact_policy.ingest_allowed(msg.sender):
             stats["skipped_group"] += 1
             _drop(msg, "group")
             continue
