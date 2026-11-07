@@ -219,6 +219,7 @@ def _privacy_text() -> str:
 
 
 _GRADE_MODEL = re.compile(r"^/grade(?:@\w+)? modelo$")
+_GRADE_HELP = re.compile(r"^/grade(?:@\w+)?$")
 
 
 def _grade_model_reply(chat_id: object):
@@ -257,6 +258,12 @@ def try_policy_command(text: str, chat_id: object):
         return contact_policy.duplicates_list(chat_id)
     if _GRADE_MODEL.match(" ".join(raw.lower().split())):
         return _grade_model_reply(chat_id)
+    if _GRADE_HELP.match(" ".join(raw.lower().split())):
+        return contact_policy.PolicyReply(
+            "Grade de estudos: envie o .csv aqui no chat (colunas disciplina;data;inicio;fim;"
+            "descricao;tipo;local;curso). Eu mostro o resumo e os erros e só publico na agenda "
+            "Estudos depois do ✅. /grade modelo envia um exemplo."
+        )
     first = raw.lower().split()[:1]
     if first and (first[0] == "/privacidade" or first[0].startswith("/privacidade@")):
         return contact_policy.PolicyReply(_privacy_text())

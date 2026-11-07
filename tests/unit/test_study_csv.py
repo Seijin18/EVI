@@ -184,3 +184,10 @@ def test_send_document_filename_sanitized(monkeypatch):
     with patch.object(tn, "post_with_retry") as p:  # token never appears in the body
         tn.send_document(1, "g.csv", b"x")
         assert b"tok" not in p.call_args.args[0].data
+
+
+def test_sem_aula_at_the_same_start_is_not_a_duplicate_of_the_aula():
+    res = sc.parse(
+        "disciplina;data;inicio;fim;tipo\nMet;10/11/2026;08:00;10:00;aula\nMet;10/11/2026;08:00;;sem_aula\n"
+    )
+    assert not res.errors and len(res.rows) == 2 and res.rows[0].key != res.rows[1].key

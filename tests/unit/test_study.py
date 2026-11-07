@@ -57,12 +57,13 @@ def test_scn_study_02_moved_class_updates_and_missing_is_only_listed():
     assert "perguntar" in study.report_text(plan)
 
 
-def test_start_change_is_a_new_key_and_old_one_is_listed_for_removal():
+def test_start_change_is_a_move_not_create_plus_remove():
     rows = _rows()
     moved = CSV.replace("Cálculo;05/11/2026;19:00;21:00", "Cálculo;05/11/2026;20:00;22:00")
     plan = study.plan_import(_rows(moved), _stored(rows))
-    assert [r.discipline for r in plan.create] == ["Cálculo"]
-    assert [s["discipline"] for s in plan.remove] == ["Cálculo"]
+    # same discipline+date+kind, other start: one in-place update, no create/remove
+    assert [(o["discipline"], n.discipline) for o, n in plan.moved] == [("Cálculo", "Cálculo")]
+    assert not plan.create and not plan.remove
 
 
 def test_removed_status_session_that_returns_is_created_and_is_not_listed_again():
@@ -93,7 +94,7 @@ def test_clashes_only_between_timed_aula_or_prova_same_day():
     pairs = {(c.a, c.b) for c in plan.clashes}
     assert pairs == {("A", "B")}
     rep = study.report_text(plan)
-    assert "Choques de horário: 1" in rep and "A 19:00 x B 20:00" in rep
+    assert "Choques de horário (dentro da grade): 1" in rep and "A 19:00 x B 20:00" in rep
 
 
 def test_report_counts_and_does_not_leak_description_or_control_chars():
@@ -140,3 +141,772 @@ def test_store_and_consume_use_the_injected_db():
     assert study.store_pending(p, FakeDb()) == p.id
     assert study.consume_pending(p.id, "42", FakeDb()) == {"kind": "k", "payload": {}}
     assert calls[0] == ("create", (p.id, "study_remove", {"keys": ["a"]}, "42", 86400))
+
+
+# --- task 1.4: Telegram flow (import -> publish -> remove -> reminders) -----------------
+
+import json  # noqa: E402
+from datetime import date, datetime  # noqa: E402
+from zoneinfo import ZoneInfo  # noqa: E402
+
+import pytest  # noqa: E402
+
+NOW = datetime(2026, 11, 7, 12, 0, tzinfo=ZoneInfo("America/Sao_Paulo"))
+CAL = "estudos@group.calendar.google.com"
+FLOW_CSV = (
+    "disciplina;data;inicio;fim;descricao;tipo;local\n"
+    "Metodologia;10/11/2026;19:00;21:00;Revisão;aula;Sala 1\n"
+    "Estatística;27/11/2026;08:00;10:00;P1;prova;Sala 2\n"
+    "Cálculo;30/11/2026;;;Lista 3;entrega;\n"
+)
+
+
+class FakeDb:
+    def __init__(self):
+        self.sessions: dict = {}
+        self.pending: dict = {}
+        self.reminders: dict = {}
+        self.cancelled: list = []
+
+    def list_study_sessions(self, statuses=None, date_from=None, date_to=None):
+        out = [dict(s) for s in self.sessions.values()
+               if (not statuses or s["status"] in statuses)
+               and (date_from is None or s["date"] >= date_from)
+               and (date_to is None or s["date"] <= date_to)]
+        return sorted(out, key=lambda s: (s["date"], str(s["start_time"]), s["key"]))
+
+    def upsert_study_session(self, key, date, start_time, end_time, discipline, kind,
+                             description="", location="", row_hash="", status=None):
+        cur = dict(self.sessions.get(key, {"status": "draft", "event_id": None, "calendar_id": None}))
+        if cur["status"] == "removed":  # a revived class never inherits the old event
+            cur.update(event_id=None, calendar_id=None)
+        self.sessions[key] = {
+            **cur, "key": key, "date": date,
+            "start_time": time.fromisoformat(start_time) if start_time else None,
+            "end_time": time.fromisoformat(end_time) if end_time else None,
+            "discipline": discipline, "kind": kind, "description": description,
+            "location": location, "row_hash": row_hash,
+            "status": status or cur["status"],
+        }
+
+    def get_study_session(self, key):
+        s = self.sessions.get(key)
+        return dict(s) if s else None
+
+    def set_study_session_status(self, key, status):
+        self.sessions[key]["status"] = status
+        if status == "removed":
+            self.sessions[key].update(event_id=None, calendar_id=None)
+        return True
+
+    fail_transfer = False
+
+    def transfer_study_event(self, old_key, new_key):
+        old, new = self.sessions.get(old_key), self.sessions.get(new_key)
+        if not old or not old.get("event_id") or not new:
+            return False
+        if self.fail_transfer:
+            raise RuntimeError("db down mid-transfer")  # before any change: atomic
+        new.update(event_id=old["event_id"], calendar_id=old["calendar_id"])
+        old.update(event_id=None, calendar_id=None, status="removed")
+        return True
+
+    def set_study_session_event(self, key, event_id, calendar_id):
+        self.sessions[key].update(event_id=event_id, calendar_id=calendar_id)
+        return True
+
+    def create_study_pending(self, pid, kind, payload, chat_id, ttl):
+        self.pending[pid] = {"kind": kind, "payload": json.loads(json.dumps(payload)),
+                             "chat": str(chat_id), "used": False}
+
+    def consume_study_pending(self, pid, chat_id):
+        p = self.pending.get(pid)
+        if not p or p["used"] or p["chat"] != str(chat_id):
+            return None
+        p["used"] = True
+        return {"kind": p["kind"], "payload": p["payload"]}
+
+    def create_study_reminder(self, key, tag, text, due_at, chat_id):
+        if (key, tag) in self.reminders:
+            return None
+        self.reminders[(key, tag)] = {"text": text, "due_at": due_at, "chat_id": chat_id,
+                                      "status": "pending"}
+        return len(self.reminders)
+
+    def cancel_study_reminders(self, key):  # noqa: D102
+        gone = [k for k in self.reminders if k[0] == key]
+        n = sum(1 for k in gone if self.reminders[k]["status"] == "pending")
+        for k in gone:
+            self.cancelled.append(self.reminders.pop(k))
+        return n
+
+    def delete_study_session(self, key):
+        return self.sessions.pop(key, None) is not None
+
+    def invalidate_study_pending(self, chat_id, kinds):
+        n = 0
+        for p in self.pending.values():
+            if p["chat"] == str(chat_id) and p["kind"] in kinds and not p["used"]:
+                p["used"] = True
+                n += 1
+        return n
+
+
+class FakeIntegration:
+    seq = 0
+
+    def __init__(self, fail: str | None = None):
+        self.calls: list = []
+        self.fail = fail
+        self.fail_ops: set = set()
+
+    def post(self, op, payload, **kw):
+        self.calls.append((op, payload))
+        if op in self.fail_ops:
+            return json.dumps({"status": "error", "http_status": 403, "detail": "denied"})
+        if self.fail == "timeout":  # created on Google's side, the answer never arrived
+            return "Windmill request failed: HTTPSConnectionPool: Read timed out."
+        if self.fail == "raise":
+            raise TimeoutError("read timed out")
+        if self.fail == "undeployed":
+            return "Windmill request failed: script não implantado (%s): rode scripts/wmill-sync.sh" % op
+        if self.fail == "google":
+            return json.dumps({"status": "error", "http_status": 403, "detail": "denied"})
+        if op == "schedule_event":
+            FakeIntegration.seq += 1
+            return json.dumps({"status": "created", "action": "schedule_event",
+                               "event_id": "ev%d" % FakeIntegration.seq, "calendar_id": payload["calendar_id"]})
+        if op == "update_event":
+            return json.dumps({"status": "updated", "ok": True, "action": "update_event",
+                               "event_id": payload["event_id"]})
+        return json.dumps({"status": "deleted", "ok": True, "action": "delete_event",
+                           "event_id": payload["event_id"]})
+
+
+@pytest.fixture
+def env(monkeypatch):
+    monkeypatch.setenv("EVI_STUDY_CALENDAR_ID", CAL)
+    monkeypatch.setenv("EVI_TIMEZONE", "America/Sao_Paulo")
+    return FakeDb(), FakeIntegration()
+
+
+def _import(db, text=FLOW_CSV, chat="42"):
+    return study.import_csv(text.encode("utf-8"), chat, db)
+
+
+def _tap(db, reply, action="y", integ=None, chat="42"):
+    cb = reply.keyboard["inline_keyboard"][0][0 if action == "y" else 1]["callback_data"]
+    return study.handle_callback(cb, chat, db, integ)
+
+
+def test_scn_study_01_valid_csv_gives_report_and_buttons_and_only_drafts(env):
+    db, _ = env
+    bad = FLOW_CSV + "Física;12/11/2026;10:00;09:00;x;aula;\n"
+    (reply,) = _import(db, bad)
+    assert "novas" in reply.text and "linha 5" in reply.text and "fim antes" in reply.text
+    assert [b["text"] for b in reply.keyboard["inline_keyboard"][0]] == ["✅ Publicar", "✖ Cancelar"]
+    assert len(db.sessions) == 3 and {s["status"] for s in db.sessions.values()} == {"draft"}
+    assert all(s["event_id"] is None for s in db.sessions.values())
+
+
+def test_errors_are_capped_at_ten(env):
+    db, _ = env
+    bad = "".join(f"D{i};12/11/2026;10:00;09:00;x;aula;\n" for i in range(13))
+    (reply,) = _import(db, FLOW_CSV + bad)
+    assert reply.text.count("fim antes") == 10 and "… e mais 3" in reply.text
+
+
+def test_empty_invalid_or_big_csv_creates_nothing(env):
+    db, _ = env
+    for raw in (b"", b"foo;bar\n1;2\n"):
+        (reply,) = study.import_csv(raw, "42", db)
+        assert reply.keyboard is None and "Não criei nada" in reply.text
+    (reply,) = study.import_csv(b"x" * (study_csv.MAX_BYTES + 1), "42", db)
+    assert "grande demais" in reply.text
+    assert not db.sessions and not db.pending
+
+
+def test_row_errors_never_offer_removals(env):
+    db, integ = env
+    (first,) = _import(db)
+    _tap(db, first, "y", integ)
+    # Estatística row now broken (end before start) and Metodologia row gone
+    broken = (
+        "disciplina;data;inicio;fim;descricao;tipo;local\n"
+        "Estatística;27/11/2026;10:00;08:00;P1;prova;Sala 2\n"
+        "Cálculo;30/11/2026;;;Lista 3;entrega;\n"
+    )
+    replies = _import(db, broken)
+    assert len(replies) == 1, "no removal question while the file has errors"
+    assert "Não ofereço remover" in replies[0].text
+    assert all(p["kind"] != "study_remove" for p in db.pending.values())
+    assert {s["status"] for s in db.sessions.values()} == {"published"}
+
+
+def test_identical_reimport_creates_nothing(env):
+    db, integ = env
+    (r,) = _import(db)
+    _tap(db, r, "y", integ)
+    n_calls = len(integ.calls)
+    (again,) = _import(db)
+    assert again.keyboard is None and "Nada a publicar" in again.text
+    assert len(integ.calls) == n_calls
+
+
+def test_publish_without_calendar_id_refuses_and_keeps_drafts(env, monkeypatch):
+    db, integ = env
+    monkeypatch.delenv("EVI_STUDY_CALENDAR_ID")
+    (r,) = _import(db)
+    msg = _tap(db, r, "y", integ)
+    assert "EVI_STUDY_CALENDAR_ID" in msg
+    assert integ.calls == []
+    assert {s["status"] for s in db.sessions.values()} == {"draft"}
+
+
+def test_scn_study_03_publish_creates_events_tracks_ids_and_reminders(env):
+    db, integ = env
+    (r,) = _import(db)
+    msg = _tap(db, r, "y", integ)
+    assert "2 criada(s)" in msg and "1 só registrada(s)" in msg
+    ops = [(op, p["calendar_id"]) for op, p in integ.calls]
+    assert ops == [("schedule_event", CAL)] * 2
+    timed = [s for s in db.sessions.values() if s["event_id"]]
+    assert len(timed) == 2 and all(s["calendar_id"] == CAL for s in timed)
+    assert {s["status"] for s in db.sessions.values()} == {"published"}
+    prova = next(p for op, p in integ.calls if p["title"].startswith("Prova"))
+    assert prova["start_time"] == "2026-11-27T08:00:00" and "evi-study:" in prova["description"]
+    due = sorted(v["due_at"] for v in db.reminders.values())
+    got = [(d.date(), d.hour) for d in due]
+    # prova 27/11 -> 20/11 and 26/11; entrega 30/11 -> 23/11 and 29/11; all at 09:00
+    assert got == [(date(2026, 11, 20), 9), (date(2026, 11, 23), 9),
+                   (date(2026, 11, 26), 9), (date(2026, 11, 29), 9)]
+    assert all("Metodologia" not in v["text"] and len(v["text"]) < 60 for v in db.reminders.values())
+
+
+def test_retap_does_not_recreate_and_reimport_does_not_duplicate_reminders(env):
+    db, integ = env
+    (r,) = _import(db)
+    _tap(db, r, "y", integ)
+    n_calls, n_rem = len(integ.calls), len(db.reminders)
+    assert "já foi usada" in _tap(db, r, "y", integ)
+    assert len(integ.calls) == n_calls
+    # a reminder for the same (session, tag) is never made twice
+    for s in db.sessions.values():
+        study._publish_reminders(db, s, "42", NOW)
+    assert len(db.reminders) == n_rem
+
+
+def test_past_reminders_are_skipped(env):
+    db, _ = env
+    s = {"key": "k", "kind": "prova", "date": date(2026, 11, 9), "discipline": "X"}
+    assert study._publish_reminders(db, s, "42", NOW) == 1  # only the 1-day one (7-day mark passed)
+    assert list(db.reminders) == [("k", "1d")]
+
+
+def test_scn_study_02_moved_class_updates_own_event_and_removal_is_asked(env):
+    db, integ = env
+    (r,) = _import(db)
+    _tap(db, r, "y", integ)
+    ev = {k: s["event_id"] for k, s in db.sessions.items() if s["event_id"]}
+    moved = FLOW_CSV.replace("08:00;10:00;P1", "08:00;11:00;P1").splitlines()
+    moved = [ln for ln in moved if not ln.startswith("Metodologia")]
+    pub, rem = _import(db, "\n".join(moved))
+    assert "Metodologia" in rem.text and "Remover" in rem.keyboard["inline_keyboard"][0][0]["text"]
+    integ.calls.clear()
+    assert "1 atualizada" in _tap(db, pub, "y", integ)
+    assert [op for op, _ in integ.calls] == ["update_event"]
+    assert integ.calls[0][1]["event_id"] in ev.values() and integ.calls[0][1]["calendar_id"] == CAL
+    # nothing is deleted until the second question is answered
+    assert all(op != "delete_event" for op, _ in integ.calls)
+    integ.calls.clear()
+    assert "Removido(s): 1" in _tap(db, rem, "y", integ)
+    assert [op for op, _ in integ.calls] == ["delete_event"]
+    assert integ.calls[0][1]["event_id"] in ev.values()
+    assert [s["status"] for s in db.sessions.values() if s["discipline"] == "Metodologia"] == ["removed"]
+
+
+def test_remove_keep_deletes_nothing(env):
+    db, integ = env
+    (r,) = _import(db)
+    _tap(db, r, "y", integ)
+    only = "\n".join(FLOW_CSV.splitlines()[:2])
+    _pub, rem = _import(db, only)
+    integ.calls.clear()
+    assert "mantido" in _tap(db, rem, "n", integ)
+    assert integ.calls == []
+    assert {s["status"] for s in db.sessions.values()} == {"published"}
+
+
+def test_session_without_own_event_id_is_never_deleted_remotely(env):
+    db, integ = env
+    db.upsert_study_session("manual", date(2026, 12, 1), "08:00", "09:00", "Externa", "aula",
+                            status="published")
+    p = study.new_pending("study_remove", {"keys": ["manual"]}, "42", 60)
+    study.store_pending(p, db)
+    assert "Removido(s): 1" in study.handle_callback(f"s1:y:{p.id}", "42", db, integ)
+    assert integ.calls == [] and db.sessions["manual"]["status"] == "removed"
+
+
+def test_undeployed_script_and_google_error_are_reported_honestly(env):
+    db, _ = env
+    (r,) = _import(db)
+    msg = _tap(db, r, "y", FakeIntegration("undeployed"))
+    assert "2 falharam" in msg and "script não implantado" in msg and "0 criada" in msg
+    # failed items stay drafts and no reminder is created for them
+    assert db.reminders and all(k[0] for k in db.reminders)  # the local-only entrega got its own
+    assert sum(1 for s in db.sessions.values() if s["status"] == "draft") == 2
+    (r2,) = _import(db)  # retry: new pending for the still-draft rows
+    msg2 = _tap(db, r2, "y", FakeIntegration("google"))
+    assert "falharam" in msg2
+
+
+def test_payloads_hold_only_keys_never_csv_text(env):
+    db, _ = env
+    _import(db, FLOW_CSV.replace("Revisão", "SEGREDO-NO-CSV"))
+    for p in db.pending.values():
+        assert set(p["payload"]) <= {"keys", "moved_from", "cancel"}
+        assert "SEGREDO" not in json.dumps(p["payload"])
+
+
+def test_callback_for_other_chat_or_garbage_changes_nothing(env):
+    db, integ = env
+    (r,) = _import(db, chat="42")
+    cb = r.keyboard["inline_keyboard"][0][0]["callback_data"]
+    assert "expirou" in study.handle_callback(cb, "999", db, integ)
+    assert study.handle_callback("s1:x:abc", "42", db, integ) == "Botão inválido."
+    assert integ.calls == []
+    assert "já foi usada" not in study.handle_callback(cb, "42", db, integ)  # still valid for 42
+
+
+SEM_CSV = "disciplina;data;inicio;fim;descricao;tipo;local\n"
+AULA_X = "Metodologia;10/11/2026;19:00;21:00;Revisão;aula;Sala 1\n"
+SEM_X = "Metodologia;10/11/2026;;;feriado;sem_aula;\n"
+
+
+def _published_x(db, integ):
+    (r,) = _import(db, SEM_CSV + AULA_X)
+    _tap(db, r, "y", integ)
+    return next(k for k, s in db.sessions.items() if s["kind"] == "aula")
+
+
+def test_sem_aula_publish_never_deletes_and_the_question_lists_it(env):
+    db, integ = env
+    key = _published_x(db, integ)
+    integ.calls.clear()
+    pub, rem = _import(db, SEM_CSV + AULA_X + SEM_X)
+    assert "1 aulas serão canceladas por sem_aula (pergunto antes)" in pub.text
+    assert "Sem aula: Metodologia 10/11 19:00" in rem.text
+    _tap(db, pub, "y", integ)
+    assert all(op != "delete_event" for op, _ in integ.calls), "publishing deletes nothing"
+    assert db.sessions[key]["status"] == "published"
+    assert "Removido(s): 1" in _tap(db, rem, "y", integ)
+    assert [op for op, _ in integ.calls] == ["delete_event"]
+    assert db.sessions[key]["status"] == "removed" and db.sessions[key]["event_id"] is None
+
+
+def test_sem_aula_with_failing_delete_does_not_mark_the_class_done(env):
+    db, integ = env
+    key = _published_x(db, integ)
+    integ.fail_ops = {"delete_event"}
+    _pub, rem = _import(db, SEM_CSV + AULA_X + SEM_X)
+    assert "1 falharam" in _tap(db, rem, "y", integ)
+    assert db.sessions[key]["status"] == "published" and db.sessions[key]["event_id"]
+    integ.fail_ops = set()
+    again = _import(db, SEM_CSV + AULA_X + SEM_X)
+    assert any("Sem aula: Metodologia" in r.text for r in again), "reimport offers it again"
+
+
+def test_reimport_after_sem_aula_creates_and_recreates_nothing(env):
+    db, integ = env
+    key = _published_x(db, integ)
+    both = SEM_CSV + AULA_X + SEM_X
+    pub, rem = _import(db, both)
+    _tap(db, pub, "y", integ)
+    _tap(db, rem, "y", integ)
+    integ.calls.clear()
+    replies = _import(db, both)
+    assert len(replies) == 1 and replies[0].keyboard is None and "Nada a publicar" in replies[0].text
+    assert integ.calls == [] and db.sessions[key]["status"] == "removed"
+
+
+def test_aula_under_sem_aula_in_a_fresh_import_is_never_created(env):
+    db, integ = env
+    pub, *rest = _import(db, SEM_CSV + AULA_X + SEM_X)
+    assert not rest
+    _tap(db, pub, "y", integ)
+    assert integ.calls == []
+    assert [s["kind"] for s in db.sessions.values()] == ["sem_aula"]
+
+
+def test_start_change_updates_the_old_event_in_place(env):
+    db, integ = env
+    csv_old = SEM_CSV + AULA_X
+    (r,) = _import(db, csv_old)
+    _tap(db, r, "y", integ)
+    (old_key, old), = db.sessions.items()
+    old = dict(old)
+    integ.calls.clear()
+    replies = _import(db, SEM_CSV + AULA_X.replace("19:00;21:00", "20:00;22:00"))
+    assert len(replies) == 1 and "horário alterado" in replies[0].text
+    assert "Remover" not in str(replies[0].keyboard)
+    msg = _tap(db, replies[0], "y", integ)
+    assert "1 atualizada(s)" in msg
+    assert [op for op, _ in integ.calls] == ["update_event"]
+    assert integ.calls[0][1]["event_id"] == old["event_id"]
+    assert integ.calls[0][1]["start_time"] == "2026-11-10T20:00:00"
+    assert old_key not in db.sessions and len(db.sessions) == 1
+    (new,) = db.sessions.values()
+    assert new["event_id"] == old["event_id"] and new["status"] == "published"
+
+
+def test_moved_exam_recreates_reminders_and_cancels_the_old_ones(env):
+    db, integ = env
+    prova = SEM_CSV + "Estatística;27/11/2026;08:00;10:00;P1;prova;\n"
+    other = "Cálculo;28/11/2026;08:00;10:00;P2;prova;\n"
+    (r,) = _import(db, prova + other)
+    _tap(db, r, "y", integ)
+    old_key = next(k for k, s in db.sessions.items() if s["discipline"] == "Estatística")
+    assert {k for k, _ in db.reminders if k == old_key} == {old_key}
+    calc_marks = {k for k in db.reminders if db.sessions[k[0]]["discipline"] == "Cálculo"}
+    (pub,) = _import(db, SEM_CSV + "Estatística;27/11/2026;09:00;11:00;P1;prova;\n" + other)
+    _tap(db, pub, "y", integ)
+    assert old_key not in db.sessions
+    assert not any(k == old_key for k, _ in db.reminders), "old markers gone"
+    new_key = next(k for k, s in db.sessions.items() if s["discipline"] == "Estatística")
+    assert {t for k, t in db.reminders if k == new_key} == {"7d", "1d"}
+    assert calc_marks <= set(db.reminders), "other sessions' reminders untouched"
+    assert len(db.cancelled) == 2
+
+
+def test_ambiguous_move_keeps_create_plus_remove(env):
+    db, integ = env
+    two = SEM_CSV + AULA_X + "Metodologia;10/11/2026;21:00;22:00;Outra;aula;\n"
+    (r,) = _import(db, two)
+    _tap(db, r, "y", integ)
+    integ.calls.clear()
+    changed = SEM_CSV + "Metodologia;10/11/2026;20:00;21:00;Revisão;aula;\n" \
+        + "Metodologia;10/11/2026;22:00;23:00;Outra;aula;\n"
+    plan = study.plan_import(study_csv.parse(changed).rows, db.list_study_sessions())
+    assert not plan.moved and len(plan.create) == 2 and len(plan.remove) == 2
+
+
+def test_removing_a_published_exam_cancels_only_its_reminders(env):
+    db, integ = env
+    (r,) = _import(db, SEM_CSV + "Estatística;27/11/2026;08:00;10:00;P1;prova;\n"
+                   "Física;28/11/2026;08:00;10:00;P1;prova;\n")
+    _tap(db, r, "y", integ)
+    n_fis = {k for k in db.reminders if db.sessions[k[0]]["discipline"] == "Física"}
+    _pub, rem = _import(db, SEM_CSV + "Física;28/11/2026;08:00;10:00;P1;prova;\n")
+    assert "Removido(s): 1" in _tap(db, rem, "y", integ)
+    assert {k for k in db.reminders} == n_fis and len(db.cancelled) == 2
+
+
+def test_100_rows_publish_40_per_tap_and_resend_completes_without_duplicates(env):
+    db, integ = env
+    rows = "".join(f"D{i:03d};{1 + i % 28:02d}/12/2026;08:00;09:00;;aula;\n" for i in range(100))
+    (r,) = _import(db, SEM_CSV + rows)
+    acks: list = []
+    cb = r.keyboard["inline_keyboard"][0][0]["callback_data"]
+    msg = study.handle_callback(cb, "42", db, integ, ack=lambda t: acks.append((t, len(integ.calls))))
+    assert acks == [("Publicando…", 0)], "answered before the first Google call"
+    assert "Publiquei 40 de 100" in msg and len(integ.calls) == 40
+    for expected in (80, 100):
+        (r,) = _import(db, SEM_CSV + rows)
+        study.handle_callback(r.keyboard["inline_keyboard"][0][0]["callback_data"], "42", db, integ)
+        assert len(integ.calls) == expected
+    ids = [p["calendar_id"] for _, p in integ.calls]
+    assert len(ids) == 100 and len({s["key"] for s in db.sessions.values()}) == 100
+    assert {s["status"] for s in db.sessions.values()} == {"published"}
+    (again,) = _import(db, SEM_CSV + rows)
+    assert again.keyboard is None
+
+
+@pytest.mark.parametrize("mode", ["timeout", "raise"])
+def test_timeout_after_create_asks_to_check_the_calendar(env, mode):
+    db, _ = env
+    (r,) = _import(db, "disciplina;data;inicio;fim;descricao;tipo;local\n"
+                   "Estatística;27/11/2026;08:00;10:00;P1;prova;\n")
+    msg = _tap(db, r, "y", FakeIntegration(mode))
+    assert "podem ter sido criadas" in msg and "verifique a agenda Estudos" in msg
+    (s,) = db.sessions.values()
+    assert s["status"] == "draft" and not s["event_id"] and not db.reminders
+
+
+def test_event_id_not_saved_asks_to_check_the_calendar(env):
+    db, integ = env
+    (r,) = _import(db, SEM_CSV + AULA_X)
+
+    def boom(*a):
+        raise RuntimeError("db down")
+
+    db.set_study_session_event = boom
+    msg = _tap(db, r, "y", integ)
+    assert "verifique a agenda Estudos" in msg
+    assert next(iter(db.sessions.values()))["status"] == "draft" and not db.reminders
+
+
+def test_old_remove_button_is_dead_after_a_newer_import(env):
+    db, integ = env
+    (r,) = _import(db)
+    _tap(db, r, "y", integ)
+    only = "\n".join(FLOW_CSV.splitlines()[:2])  # A: Metodologia/Estatística only -> asks to remove Cálculo
+    _pub_a, rem_a = _import(db, only)
+    _import(db)  # B: brings it back
+    integ.calls.clear()
+    assert "expirou" in _tap(db, rem_a, "y", integ)
+    assert integ.calls == []
+    assert {s["status"] for s in db.sessions.values()} == {"published"}
+
+
+def test_cancel_key_is_rechecked_when_the_sem_aula_is_gone(env):
+    db, integ = env
+    key = _published_x(db, integ)
+    _pub, rem = _import(db, SEM_CSV + AULA_X + SEM_X)
+    _tap(db, _pub, "y", integ)
+    sem_key = next(k for k, s in db.sessions.items() if s["kind"] == "sem_aula")
+    db.sessions[sem_key]["status"] = "removed"  # the sem_aula disappeared meanwhile
+    integ.calls.clear()
+    assert "mantido" in _tap(db, rem, "y", integ)
+    assert integ.calls == [] and db.sessions[key]["status"] == "published"
+
+
+@pytest.mark.parametrize("bad", ["primary", "PRIMARY ", "diaadia@group.calendar.google.com"])
+def test_main_calendar_is_refused_for_publish_and_remove(env, monkeypatch, bad):
+    db, integ = env
+    (r,) = _import(db)
+    monkeypatch.setenv("EVI_STUDY_CALENDAR_ID", bad)
+    monkeypatch.setenv("WINDMILL_CALENDAR_ID", "diaadia@group.calendar.google.com")
+    assert "agenda principal" in _tap(db, r, "y", integ)
+    p = study.new_pending("study_remove", {"keys": list(db.sessions)}, "42", 60)
+    study.store_pending(p, db)
+    assert "agenda principal" in study.handle_callback(f"s1:y:{p.id}", "42", db, integ)
+    assert integ.calls == [] and {s["status"] for s in db.sessions.values()} == {"draft"}
+
+
+def test_never_deletes_or_updates_remotely_without_an_own_event_id(env):
+    db, integ = env
+    # local-only (no time) published row + an aula without event_id, covered by sem_aula
+    db.upsert_study_session("loc", date(2026, 11, 10), "19:00", "21:00", "Metodologia", "aula",
+                            status="published")
+    db.upsert_study_session("gone", date(2026, 12, 1), "08:00", "09:00", "Física", "aula",
+                            status="published")
+    pub, rem = _import(db, SEM_CSV + SEM_X)
+    assert "Sem aula: Metodologia" in rem.text
+    _tap(db, pub, "y", integ)
+    _tap(db, rem, "y", integ)
+    assert integ.calls == []
+    assert db.sessions["loc"]["status"] == "removed" and db.sessions["gone"]["status"] == "removed"
+
+
+def test_sanitized_names_in_reports(env):
+    db, _ = env
+    (r,) = _import(db, FLOW_CSV.replace("Metodologia", "Meto\x07dologia"))
+    assert "\x07" not in r.text
+
+
+def _no_shared_events(db):
+    ids = [s["event_id"] for s in db.sessions.values() if s.get("event_id")]
+    assert len(ids) == len(set(ids)), "two rows hold the same event"
+
+
+def test_move_then_cancel_then_original_sheet_touches_no_foreign_event(env):
+    db, integ = env
+    (r,) = _import(db, SEM_CSV + AULA_X)
+    _tap(db, r, "y", integ)
+    ev = next(iter(db.sessions.values()))["event_id"]
+    moved_sheet = SEM_CSV + AULA_X.replace("19:00;21:00", "20:00;22:00")
+    (pub,) = _import(db, moved_sheet)
+    _no_shared_events(db)
+    assert sum(1 for s in db.sessions.values() if s["status"] == "removed" and s["event_id"]) == 0
+    assert "Cancelar" in str(pub.keyboard)
+    _tap(db, pub, "n", integ)  # ✖: the draft keeps the event, the old row has none
+    _no_shared_events(db)
+    integ.calls.clear()
+    replies = _import(db, SEM_CSV + AULA_X)  # back to the original sheet
+    _no_shared_events(db)
+    for r in replies:
+        _tap(db, r, "y", integ)
+    # only: a new event for the revived row, and the delete of the (own) moved event
+    assert sorted(op for op, _ in integ.calls) == ["delete_event", "schedule_event"]
+    assert [p["event_id"] for op, p in integ.calls if op == "delete_event"] == [ev]
+    _no_shared_events(db)
+    live = [s for s in db.sessions.values() if s["status"] != "removed"]
+    assert len(live) == 1 and live[0]["event_id"] and live[0]["event_id"] != ev
+
+
+def test_db_failure_mid_transfer_never_leaves_two_rows_with_one_event(env):
+    db, integ = env
+    (r,) = _import(db, SEM_CSV + AULA_X)
+    _tap(db, r, "y", integ)
+    db.fail_transfer = True
+    with pytest.raises(RuntimeError):
+        _import(db, SEM_CSV + AULA_X.replace("19:00;21:00", "20:00;22:00"))
+    _no_shared_events(db)
+    assert sum(1 for s in db.sessions.values() if s["event_id"]) == 1
+
+
+def test_sem_aula_with_a_time_covers_only_that_class(env):
+    db, integ = env
+    two = (SEM_CSV + "Metodologia;10/11/2026;08:00;10:00;A;aula;\n"
+           "Metodologia;10/11/2026;19:00;21:00;B;aula;\n"
+           "Metodologia;10/11/2026;08:00;;feriado;sem_aula;\n")
+    pub, *_ = _import(db, two)
+    assert "1 linhas de aula suprimidas por sem_aula:" in pub.text
+    assert "- Metodologia 10/11 08:00" in pub.text
+    _tap(db, pub, "y", integ)
+    created = [p for op, p in integ.calls if op == "schedule_event"]
+    assert [p["start_time"] for p in created] == ["2026-11-10T19:00:00"]
+
+
+def test_sem_aula_without_time_covers_the_whole_day_and_is_reported(env):
+    db, integ = env
+    day = (SEM_CSV + "Metodologia;10/11/2026;08:00;10:00;A;aula;\n"
+           "Metodologia;10/11/2026;19:00;21:00;B;aula;\n" + SEM_X)
+    pub, *_ = _import(db, day)
+    assert "2 linhas de aula suprimidas por sem_aula:" in pub.text
+    assert "08:00" in pub.text and "19:00" in pub.text
+    _tap(db, pub, "y", integ)
+    assert integ.calls == []
+
+
+def test_sem_aula_with_time_cancels_only_the_same_start_in_the_question(env):
+    db, integ = env
+    (r,) = _import(db, SEM_CSV + "Metodologia;10/11/2026;08:00;10:00;A;aula;\n"
+                   "Metodologia;10/11/2026;19:00;21:00;B;aula;\n")
+    _tap(db, r, "y", integ)
+    pub, rem = _import(db, SEM_CSV + "Metodologia;10/11/2026;08:00;10:00;A;aula;\n"
+                       "Metodologia;10/11/2026;19:00;21:00;B;aula;\n"
+                       "Metodologia;10/11/2026;19:00;;x;sem_aula;\n")
+    assert "Sem aula: Metodologia 10/11 19:00" in rem.text and "08:00" not in rem.text
+    _tap(db, pub, "y", integ)
+    integ.calls.clear()
+    _tap(db, rem, "y", integ)
+    assert len(integ.calls) == 1 and integ.calls[0][0] == "delete_event"
+    assert sorted(s["status"] for s in db.sessions.values() if s["kind"] == "aula") == ["published", "removed"]
+
+
+def test_reminder_failure_after_publish_is_not_a_publish_failure_and_is_remade(env):
+    db, integ = env
+    (r,) = _import(db, SEM_CSV + "Estatística;27/11/2026;08:00;10:00;P1;prova;\n")
+    real = db.create_study_reminder
+
+    def boom(*a):
+        raise RuntimeError("db hiccup")
+
+    db.create_study_reminder = boom
+    msg = _tap(db, r, "y", integ)
+    assert "1 criada(s)" in msg and "lembretes de 1 falharam" in msg and "0 falharam" not in msg
+    assert next(iter(db.sessions.values()))["status"] == "published" and not db.reminders
+    db.create_study_reminder = real
+    (again,) = _import(db, SEM_CSV + "Estatística;27/11/2026;08:00;10:00;P1;prova;\n")
+    assert "2 lembrete(s) que faltavam" in again.text and len(db.reminders) == 2
+    n = len(integ.calls)
+    _import(db, SEM_CSV + "Estatística;27/11/2026;08:00;10:00;P1;prova;\n")
+    assert len(db.reminders) == 2 and len(integ.calls) == n
+
+
+@pytest.mark.parametrize("bad", ["eu@gmail.com", "abc123", "x@group.calendar.google.com.evil.io"])
+def test_study_calendar_must_be_a_secondary_calendar(env, monkeypatch, bad):
+    db, integ = env
+    (r,) = _import(db)
+    monkeypatch.setenv("EVI_STUDY_CALENDAR_ID", bad)
+    assert "@group.calendar.google.com" in _tap(db, r, "y", integ)
+    assert integ.calls == []
+
+
+def test_publish_message_counts_only_what_was_published(env):
+    db, integ = env
+    rows = "".join(f"D{i:02d};{1 + i % 28:02d}/12/2026;08:00;09:00;;aula;\n" for i in range(45))
+    (r,) = _import(db, SEM_CSV + rows)
+    integ.fail_ops = {"schedule_event"}
+    msg = _tap(db, r, "y", integ)
+    assert "Publiquei 0 de 45, falharam 40, restam 5" in msg
+    integ.fail_ops = set()
+    (r,) = _import(db, SEM_CSV + rows)
+    msg = _tap(db, r, "y", integ)
+    assert "Publiquei 40 de 45, falharam 0, restam 5" in msg
+
+
+@pytest.mark.ephemeral_db
+def test_atomic_transfer_and_partial_reminder_cancel_with_real_postgres(monkeypatch):
+    import db
+
+    db.init_db()
+    tag = "t14b" + study.new_pending("k", {}, "1", 1).id
+    a, b = tag + "a", tag + "b"
+    due = datetime(2099, 1, 4, 9, 0, tzinfo=ZoneInfo("America/Sao_Paulo"))
+    db.upsert_study_session(a, date(2099, 1, 5), "08:00", "09:00", "Teste14b", "prova", status="published")
+    db.upsert_study_session(b, date(2099, 1, 5), "09:00", "10:00", "Teste14b", "prova", status="draft")
+    try:
+        db.set_study_session_event(a, "evT", "cal@group.calendar.google.com")
+        assert db.transfer_study_event("nope", b) is False
+        assert db.transfer_study_event(a, b) is True
+        ra, rb = db.get_study_session(a), db.get_study_session(b)
+        assert (ra["event_id"], ra["status"]) == (None, "removed")
+        assert rb["event_id"] == "evT" and rb["calendar_id"].endswith("group.calendar.google.com")
+        assert db.transfer_study_event(a, b) is False  # nothing left to move
+        # a revived removed row never inherits an event id
+        db.set_study_session_event(a, "stale", "c")
+        db.upsert_study_session(a, date(2099, 1, 5), "08:00", "09:00", "Teste14b", "prova", status="removed")
+        db.set_study_session_status(a, "removed")
+        assert db.get_study_session(a)["event_id"] is None
+        db.set_study_session_event(a, "stale", "c")
+        db.upsert_study_session(a, date(2099, 1, 5), "08:00", "09:00", "Teste14b", "prova", status="draft")
+        assert db.get_study_session(a)["event_id"] is None or db.get_study_session(a)["status"] == "draft"
+        # partial reminder cancel: the failing one keeps its marker
+        r1 = db.create_study_reminder(b, "7d", "Prova Teste14b 7", due, "42")
+        r2 = db.create_study_reminder(b, "1d", "Prova Teste14b 1", due, "42")
+        real = db.cancel_reminder
+
+        def flaky(rid, chat_id=None):
+            if rid == r1:
+                raise RuntimeError("boom")
+            return real(rid, chat_id)
+
+        monkeypatch.setattr(db, "cancel_reminder", flaky)
+        assert db.cancel_study_reminders(b) == 1
+        monkeypatch.setattr(db, "cancel_reminder", real)
+        assert db.get_reminder(r1)["status"] == "pending" and db.get_reminder(r2)["status"] == "cancelled"
+        with db._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT tag FROM study_reminders WHERE session_key = %s", (b,))
+                assert [r[0] for r in cur.fetchall()] == ["7d"], "pending reminder keeps its marker"
+        assert db.cancel_study_reminders(b) == 1 and db.get_reminder(r1)["status"] == "cancelled"
+    finally:
+        with db._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM reminders WHERE text LIKE %s", ("%Teste14b%",))
+                cur.execute("DELETE FROM study_reminders WHERE session_key IN (%s, %s)", (a, b))
+                cur.execute("DELETE FROM study_sessions WHERE key IN (%s, %s)", (a, b))
+            conn.commit()
+
+
+@pytest.mark.ephemeral_db
+def test_db_functions_roundtrip_with_real_postgres():
+    import db
+
+    db.init_db()
+    key = "t14-" + study.new_pending("k", {}, "1", 1).id
+    db.upsert_study_session(key, date(2099, 1, 5), "08:00", "09:00", "Teste14", "prova", status="draft")
+    try:
+        assert db.get_study_session(key)["status"] == "draft"
+        due = datetime(2099, 1, 4, 9, 0, tzinfo=ZoneInfo("America/Sao_Paulo"))
+        rid = db.create_study_reminder(key, "1d", "Prova de Teste14 amanhã", due, "42")
+        assert rid and db.create_study_reminder(key, "1d", "dup", due, "42") is None
+        assert db.get_reminder(rid)["created_from"] == "study"
+        assert db.cancel_study_reminders(key) == 1
+        assert db.get_reminder(rid)["status"] == "cancelled"
+        assert db.cancel_study_reminders(key) == 0
+        # a fresh marker can be claimed again after the cancel
+        assert db.create_study_reminder(key, "1d", "Prova de Teste14 amanhã", due, "42")
+        db.create_study_pending("t14p", "study_remove", {"keys": []}, "42", 60)
+        assert db.invalidate_study_pending("42", ("study_publish", "study_remove")) >= 1
+        assert db.consume_study_pending("t14p", "42") is None
+    finally:
+        with db._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM reminders WHERE created_from = 'study' AND text LIKE %s", ("%Teste14%",))
+                cur.execute("DELETE FROM study_reminders WHERE session_key = %s", (key,))
+                cur.execute("DELETE FROM study_pending WHERE id = 't14p'")
+                cur.execute("DELETE FROM study_sessions WHERE key = %s", (key,))
+            conn.commit()

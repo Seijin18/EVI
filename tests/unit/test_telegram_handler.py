@@ -962,3 +962,158 @@ def test_llm_turn_is_persisted_by_handler_only_when_main_did_not(persisted, call
                 update, lambda m, s: {"response": "Oi!", "tools": [], "persisted": persisted}
             )
     assert persist.call_count == calls
+
+
+# --- evi-study-calendar 1.4: .csv document flow -------------------------------------------
+
+import json  # noqa: E402
+
+from test_study import CAL, FLOW_CSV, FakeDb, FakeIntegration  # noqa: E402
+
+
+@pytest.fixture
+def study_env(monkeypatch):
+    from services import study
+
+    fdb, integ = FakeDb(), FakeIntegration()
+    monkeypatch.setattr(study, "_db", lambda db_mod=None: db_mod or fdb)
+    monkeypatch.setattr("integrations.factory.get_integration", lambda: integ)
+    monkeypatch.setenv("EVI_STUDY_CALENDAR_ID", CAL)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "tok")
+    return fdb, integ
+
+
+def _doc_update(name="grade.csv", chat=933619568, sender=933619568, size=100, **extra):
+    msg = {"chat": {"id": chat}, "from": {"id": sender},
+           "document": {"file_id": "F", "file_name": name, "file_size": size}}
+    msg.update(extra)
+    return {"message": msg}
+
+
+def _run_doc(update, csv_text=FLOW_CSV):
+    with (
+        patch("services.telegram_handler.send_telegram_message", return_value=True) as send,
+        patch("services.telegram_poller.get_file_path", return_value="p/grade.csv") as gfp,
+        patch("services.telegram_poller.download_file", return_value=csv_text.encode()) as dl,
+    ):
+        out = process_telegram_update(update, lambda m, s: pytest.fail("LLM must not run"))
+    return out, send, gfp, dl
+
+
+def test_csv_document_gives_report_with_buttons(study_env):
+    fdb, _ = study_env
+    out, send, _, dl = _run_doc(_doc_update())
+    assert out["study_import"] and dl.called
+    kwargs = send.call_args_list[0].kwargs
+    assert "parse_mode" not in kwargs
+    row = kwargs["reply_markup"]["inline_keyboard"][0]
+    assert row[0]["callback_data"].startswith("s1:y:") and row[1]["callback_data"].startswith("s1:n:")
+    assert len(fdb.sessions) == 3 and all(p["kind"] == "study_publish" for p in fdb.pending.values())
+
+
+@pytest.mark.parametrize("update", [
+    _doc_update(forward_origin={"type": "user"}),
+    _doc_update(sender=999),
+    _doc_update(chat=555),
+])
+def test_csv_from_forwarded_stranger_or_wrong_chat_does_nothing(study_env, update):
+    fdb, _ = study_env
+    out, send, _, dl = _run_doc(update)
+    assert not dl.called and not send.called and not fdb.sessions
+    assert not out.get("study_import")
+
+
+def test_csv_without_sender_fails_closed(study_env):
+    upd = _doc_update()
+    del upd["message"]["from"]
+    out, send, _, dl = _run_doc(upd)
+    assert not dl.called and out.get("skipped")
+
+
+def test_non_csv_document_keeps_current_behaviour(study_env):
+    out, send, _, dl = _run_doc(_doc_update(name="slides.pdf"))
+    assert out["skipped"] == "no text" and not dl.called and not send.called
+
+
+def test_big_csv_is_refused_without_download(study_env):
+    fdb, _ = study_env
+    out, send, _, dl = _run_doc(_doc_update(size=2_000_000))
+    assert not dl.called and "grande demais" in send.call_args.args[0] and not fdb.sessions
+
+
+def _tap_update(data, chat=933619568, sender=933619568):
+    return {"callback_query": {"id": "c1", "data": data, "from": {"id": sender},
+                               "message": {"message_id": 9, "chat": {"id": chat}}}}
+
+
+def _publish_tap(fdb, **kw):
+    pid = next(i for i, p in fdb.pending.items() if p["kind"] == "study_publish")
+    with (
+        patch("services.telegram_notify.answer_callback") as ans,
+        patch("services.telegram_notify.edit_message_text") as edit,
+        patch("services.telegram_handler.handle_briefing_callback") as brief,
+    ):
+        out = process_telegram_update(_tap_update(f"s1:y:{pid}", **kw), lambda m, s: {})
+    return out, ans, edit, brief
+
+
+def test_s1_callback_publishes_and_never_reaches_briefing(study_env):
+    fdb, integ = study_env
+    _run_doc(_doc_update())
+    out, ans, edit, brief = _publish_tap(fdb)
+    assert not brief.called and out["callback"] == "study"
+    assert [c.args[1] for c in ans.call_args_list] == ["Publicando…"], "answered once, up front"
+    assert [op for op, _ in integ.calls] == ["schedule_event"] * 2
+    assert all(p["calendar_id"] == CAL for _, p in integ.calls)
+    assert "2 criada(s)" in edit.call_args.args[2]
+    # tapping again is a no-op
+    n = len(integ.calls)
+    out2, *_ = _publish_tap_again(fdb)
+    assert len(integ.calls) == n and "já foi usada" in out2["answer"]
+
+
+def _publish_tap_again(fdb):
+    pid = next(i for i, p in fdb.pending.items() if p["kind"] == "study_publish")
+    with patch("services.telegram_notify.answer_callback"), patch("services.telegram_notify.edit_message_text"):
+        return (process_telegram_update(_tap_update(f"s1:y:{pid}"), lambda m, s: {}),)
+
+
+def test_s1_callback_from_stranger_or_wrong_chat_changes_nothing(study_env):
+    fdb, integ = study_env
+    _run_doc(_doc_update())
+    for kw in ({"sender": 999}, {"chat": 555}):
+        out, ans, *_ = _publish_tap(fdb, **kw)
+        assert out["skipped"] == "chat not allowed" and not ans.called
+    assert integ.calls == [] and not any(p["used"] for p in fdb.pending.values())
+
+
+def test_s1_callback_without_sender_fails_closed(study_env):
+    fdb, integ = study_env
+    _run_doc(_doc_update())
+    pid = next(iter(fdb.pending))
+    upd = _tap_update(f"s1:y:{pid}")
+    del upd["callback_query"]["from"]
+    with patch("services.telegram_notify.answer_callback") as ans:
+        out = process_telegram_update(upd, lambda m, s: {})
+    assert out["skipped"] == "chat not allowed" and not ans.called and not integ.calls
+
+
+def test_publish_with_undeployed_script_is_honest(study_env):
+    fdb, integ = study_env
+    integ.fail = "undeployed"
+    _run_doc(_doc_update())
+    out, *_ = _publish_tap(fdb)
+    assert "falharam" in out["answer"] and "script não implantado" in out["answer"]
+
+
+def test_grade_without_argument_explains_the_flow_and_modelo_still_works():
+    from services.chat_commands import try_policy_command
+
+    reply = try_policy_command("/grade", 1)
+    assert ".csv" in reply.text and "modelo" in reply.text
+    with patch("services.telegram_notify.send_document", return_value=True) as doc:
+        try_policy_command("/grade modelo", 1)
+    assert doc.called
+    from services.help_text import build_help
+
+    assert "csv" in build_help()

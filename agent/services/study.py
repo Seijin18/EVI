@@ -64,10 +64,14 @@ class ImportPlan:
     remove: list[dict] = field(default_factory=list)  # existing sessions, listed only
     unchanged: list[study_csv.StudyRow] = field(default_factory=list)
     clashes: list[Clash] = field(default_factory=list)
+    # (old stored session, new row): same discipline+date+kind, other start -> update in place
+    moved: list[tuple[dict, study_csv.StudyRow]] = field(default_factory=list)
+    cancel: list[dict] = field(default_factory=list)  # stored aulas a sem_aula row cancels
+    suppressed: list[study_csv.StudyRow] = field(default_factory=list)  # aula rows under sem_aula
 
     @property
     def has_effect(self) -> bool:
-        return bool(self.create or self.update or self.remove)
+        return bool(self.create or self.update or self.remove or self.moved or self.cancel)
 
 
 def _hhmm(value: Any) -> str:
@@ -94,21 +98,49 @@ def _find_clashes(items: list[tuple[date, str, str, str, str]]) -> list[Clash]:
     return out
 
 
-def plan_import(rows: list[study_csv.StudyRow], existing_sessions: list[dict]) -> ImportPlan:
+def _day_disc(discipline: str, day: Any) -> tuple[str, Any]:
+    return study_csv.fold(study_csv.normalize_discipline(discipline)), day
+
+
+def _sem_index(rows) -> dict:
+    """(discipline, day) -> starts a sem_aula covers; "" (no time) = the whole day."""
+    out: dict = {}
+    for r in rows:
+        if r.kind == "sem_aula":
+            out.setdefault(_day_disc(r.discipline, r.date), set()).add(r.start or "")
+    return out
+
+
+def _covered(sem: dict, discipline: str, day: Any, start: str) -> bool:
+    starts = sem.get(_day_disc(discipline, day))
+    return bool(starts) and ("" in starts or start in starts)
+
+
+def plan_import(rows: list[study_csv.StudyRow], existing_sessions: list[dict],
+                complete: bool = True) -> ImportPlan:
     """Diff the sheet against stored sessions by ``key`` and ``row_hash``.
 
     - not stored (or stored as ``removed``) -> create
     - stored with another hash -> update; same hash -> unchanged
     - stored (not ``removed``) but absent from the sheet -> remove (only listed)
+    - exactly one vanished + exactly one new row with the same discipline, date and kind ->
+      ``moved`` (update the old event in place; not asked about); ambiguous -> create + remove
+    - an aula under a ``sem_aula`` of the same discipline+date is suppressed (never created,
+      never recreated after being cancelled); the stored one goes to ``cancel`` (asked)
+    ``complete=False`` (the parse had row errors): nothing is inferred from absence.
     Re-importing the same sheet yields no effect.
     """
     plan = ImportPlan()
     stored = {s["key"]: s for s in existing_sessions}
+    sem = _sem_index(rows)
     seen: set[str] = set()
     for row in rows:
         if row.key in seen:
             continue
         seen.add(row.key)
+        if row.kind == "aula" and _covered(sem, row.discipline, row.date, row.start):
+            plan.suppressed.append(row)
+            continue
         cur = stored.get(row.key)
         if cur is None or cur.get("status") == "removed":
             plan.create.append(row)
@@ -116,12 +148,33 @@ def plan_import(rows: list[study_csv.StudyRow], existing_sessions: list[dict]) -
             plan.update.append(row)
         else:
             plan.unchanged.append(row)
-    plan.remove = [
-        s for k, s in stored.items() if k not in seen and s.get("status") != "removed"
-    ]
+    for k, s in stored.items():
+        if s.get("status") == "removed":
+            continue
+        if s.get("kind") == "aula" and _covered(
+                sem, s.get("discipline", ""), s.get("date"), _hhmm(s.get("start_time"))):
+            plan.cancel.append(s)
+        elif complete and k not in seen:
+            plan.remove.append(s)
+    if complete:
+        def grp(disc, day, kind):
+            return (*_day_disc(disc, day), kind)
+
+        gone: dict = {}
+        for s in plan.remove:
+            gone.setdefault(grp(s.get("discipline", ""), s.get("date"), s.get("kind")), []).append(s)
+        new: dict = {}
+        for r in plan.create:
+            if r.kind != "sem_aula" and stored.get(r.key) is None:
+                new.setdefault(grp(r.discipline, r.date, r.kind), []).append(r)
+        for g, olds in gone.items():
+            if len(olds) == 1 and len(new.get(g, [])) == 1:
+                plan.moved.append((olds[0], new[g][0]))
+        plan.remove = [s for s in plan.remove if all(s is not o for o, _ in plan.moved)]
+        plan.create = [r for r in plan.create if all(r is not n for _, n in plan.moved)]
     plan.clashes = _find_clashes(
         [(r.date, r.discipline, r.start, r.end, r.kind)
-         for r in plan.create + plan.update + plan.unchanged]
+         for r in plan.create + plan.update + plan.unchanged + [n for _, n in plan.moved]]
     )
     return plan
 
@@ -133,8 +186,18 @@ def report_text(plan: ImportPlan, errors: list[str] | None = None,
         f"Grade: {len(plan.create)} novas, {len(plan.update)} alteradas, "
         f"{len(plan.remove)} a remover (perguntar), {len(plan.unchanged)} sem mudança."
     ]
+    if plan.moved:
+        lines.append(f"{len(plan.moved)} com horário alterado (atualizo o evento no lugar).")
+    if plan.cancel:
+        lines.append(f"{len(plan.cancel)} aulas serão canceladas por sem_aula (pergunto antes).")
+    if plan.suppressed:
+        lines.append(f"{len(plan.suppressed)} linhas de aula suprimidas por sem_aula:")
+        for r in plan.suppressed[:MAX_LIST_SHOWN]:
+            lines.append(f"- {sanitize_name(r.discipline)} {r.date.strftime('%d/%m')} {r.start}".rstrip())
+        if len(plan.suppressed) > MAX_LIST_SHOWN:
+            lines.append(f"- … e mais {len(plan.suppressed) - MAX_LIST_SHOWN}")
     if plan.clashes:
-        lines.append(f"Choques de horário: {len(plan.clashes)}")
+        lines.append(f"Choques de horário (dentro da grade): {len(plan.clashes)}")
         for c in plan.clashes[:5]:
             lines.append(
                 f"- {c.day.strftime('%d/%m')}: {sanitize_name(c.a)} {c.a_start} x "
@@ -197,3 +260,457 @@ def consume_pending(pending_id: str, chat_id: str, db_mod=None) -> dict | None:
     if db_mod is None:
         import db as db_mod
     return db_mod.consume_study_pending(pending_id, chat_id)
+
+
+# --- Telegram flow: import -> report -> publish -> reminders (task 1.4) ----------------
+# No LLM. Everything shown to the user is sanitized plain text; pending payloads carry
+# only session keys, never CSV text.
+
+import json  # noqa: E402
+import os  # noqa: E402
+from datetime import timedelta  # noqa: E402
+
+MAX_ERRORS_SHOWN = 10
+MAX_LIST_SHOWN = 10
+REMINDER_OFFSETS = ((7, "7d", "em 7 dias"), (1, "1d", "amanhã"))
+REMINDER_HOUR = 9
+_NO_CAL = (
+    "Não publiquei nada: defina EVI_STUDY_CALENDAR_ID com o ID da agenda Estudos "
+    "(Google Calendar → agenda → Integrar agenda → ID, …@group.calendar.google.com) "
+    "e reinicie. A grade segue salva como rascunho: reenvie o .csv depois."
+)
+_GONE = "Essa confirmação expirou ou já foi usada. Se precisar, reenvie o .csv."
+_KIND_LABEL = {"aula": "", "prova": "Prova", "entrega": "Entrega", "seminario": "Seminário"}
+
+
+@dataclass
+class Reply:
+    text: str
+    keyboard: dict | None = None
+
+
+def study_calendar_id() -> str:
+    return os.getenv("EVI_STUDY_CALENDAR_ID", "").strip()
+
+
+def is_csv_document(doc: dict) -> bool:
+    name = str(doc.get("file_name") or "").lower()
+    return name.endswith(".csv") or str(doc.get("mime_type") or "").lower() == "text/csv"
+
+
+def _db(db_mod=None):
+    if db_mod is not None:
+        return db_mod
+    import db as real
+
+    return real
+
+
+def _keyboard(pending_id: str, yes: str, no: str) -> dict:
+    return {"inline_keyboard": [[
+        {"text": yes, "callback_data": callback_data("y", pending_id)},
+        {"text": no, "callback_data": callback_data("n", pending_id)},
+    ]]}
+
+
+def _session_line(s: dict) -> str:
+    d = s.get("date")
+    ds = d.strftime("%d/%m") if hasattr(d, "strftime") else sanitize_name(d, 10)
+    return " ".join(
+        x for x in (sanitize_name(s.get("discipline", "")), ds, _hhmm(s.get("start_time"))) if x
+    )
+
+
+def _tz():
+    from services.reminders import _tz as tz
+
+    return tz()
+
+
+def import_csv(raw: bytes, chat_id, db_mod=None) -> list[Reply]:
+    """CSV bytes -> drafts saved + report (+ publish buttons) (+ a separate removal question).
+
+    Valid rows become ``draft`` sessions; nothing reaches Google. Sessions missing from the
+    sheet are only offered for removal when the parse had NO row errors (a row that failed
+    would otherwise look like one that vanished). Older unanswered publish/remove questions
+    of this chat are invalidated: the newest import is the only one that can act."""
+    db = _db(db_mod)
+    if raw is None or len(raw) > study_csv.MAX_BYTES:
+        return [Reply("Arquivo grande demais (máximo 1 MB). Não criei nada.")]
+    res = study_csv.parse(raw)
+    if not res.rows:
+        why = "; ".join(sanitize_name(e, 100) for e in res.errors[:3])
+        return [Reply("Não encontrei nenhuma aula válida no .csv. " + (why + ". " if why else "")
+                      + "Use /grade modelo para ver o formato. Não criei nada.")]
+    existing = db.list_study_sessions()
+    plan = plan_import(res.rows, existing, complete=not res.errors)
+    stored = {s["key"]: s for s in existing}
+    db.invalidate_study_pending(str(chat_id), ("study_publish", "study_remove"))
+    for r in plan.create + plan.update + [n for _, n in plan.moved]:
+        db.upsert_study_session(
+            r.key, r.date, r.start, r.end, r.discipline, r.kind,
+            description=r.description, location=r.location, row_hash=hash_of_row(r),
+            status="draft",
+        )
+    moved_from: dict[str, str] = {}
+    for old, new in plan.moved:
+        # ONE transaction: the new key takes the event, the old row becomes removed with no
+        # event id (never two rows with the same event); the old row is deleted on publish
+        db.transfer_study_event(old["key"], new.key)
+        db.set_study_session_status(old["key"], "removed")
+        moved_from[new.key] = old["key"]
+    remade = ensure_reminders(db, [x for x in existing if x.get("status") == "published"],
+                              str(chat_id))
+    keys = [r.key for r in plan.create + plan.update + [n for _, n in plan.moved]]
+    keys += [r.key for r in plan.unchanged if (stored.get(r.key) or {}).get("status") == "draft"]
+
+    text = report_text(plan, None, res.warnings)
+    if remade:
+        text += f"\n{remade} lembrete(s) que faltavam foram refeitos."
+    if res.errors:
+        text += f"\nErros: {len(res.errors)} (essas linhas ficam de fora)"
+        text += "".join(f"\n- {sanitize_name(e, 100)}" for e in res.errors[:MAX_ERRORS_SHOWN])
+        if len(res.errors) > MAX_ERRORS_SHOWN:
+            text += f"\n- … e mais {len(res.errors) - MAX_ERRORS_SHOWN}"
+        text += "\nNão ofereço remover nada enquanto o arquivo tem erros."
+    replies: list[Reply] = []
+    if keys:
+        p = new_pending("study_publish", {"keys": keys, "moved_from": moved_from},
+                        str(chat_id), TTL_PUBLISH)
+        store_pending(p, db)
+        text += f"\n\nPublicar {len(keys)} na agenda Estudos?"
+        replies.append(Reply(text, _keyboard(p.id, "✅ Publicar", "✖ Cancelar")))
+    else:
+        replies.append(Reply(text + "\n\nNada a publicar."))
+    if plan.remove or plan.cancel:
+        rp = new_pending(
+            "study_remove",
+            {"keys": [s["key"] for s in plan.remove], "cancel": [s["key"] for s in plan.cancel]},
+            str(chat_id), TTL_REMOVE)
+        store_pending(rp, db)
+        items = [("Sem aula: ", s) for s in plan.cancel] + [("", s) for s in plan.remove]
+        lines = [f"{len(items)} encontro(s) para remover da agenda "
+                 "(sem_aula ou não estão mais no .csv). Remover?"]
+        lines += [f"- {pre}{_session_line(s)}" for pre, s in items[:MAX_LIST_SHOWN]]
+        if len(items) > MAX_LIST_SHOWN:
+            lines.append(f"- … e mais {len(items) - MAX_LIST_SHOWN}")
+        replies.append(Reply("\n".join(lines), _keyboard(rp.id, "✅ Remover", "✖ Manter")))
+    return replies
+
+
+# -- Google calls (only for events this flow created: ids come from study_sessions) -----
+
+
+def _gcal_call(integration, op: str, payload: dict, action: str) -> tuple[dict | None, str, bool]:
+    """(data, "", False) on success; (None, short reason, uncertain) otherwise. Never raises.
+
+    ``uncertain`` is True when a failure does not prove the call had no effect (timeout,
+    transport error, unparsable reply, 5xx): for ``schedule_event`` the event MAY exist."""
+    from services.tool_result import parse_windmill_result
+    from tools.calendar_tool import _gcal_resource
+    from tools.calendar_time import evi_timezone
+
+    full = {"gcal": _gcal_resource(), "timezone": evi_timezone(), **payload}
+    try:
+        raw = integration.post(op, full, timeout=180, wait_result=True)
+    except Exception as exc:  # noqa: BLE001
+        return None, sanitize_name(str(exc), 80) or "erro de comunicação", True
+    raw = raw or ""
+    if "script não implantado" in raw:
+        return None, f"script não implantado ({op}): rode scripts/wmill-sync.sh", False
+    try:  # update_event/delete_event answer status=updated|deleted, unknown to the shared classifier
+        blob = json.loads(raw)
+    except (TypeError, ValueError):
+        blob = None
+    if (isinstance(blob, dict) and blob.get("status") in ("updated", "deleted")
+            and blob.get("ok") is not False):
+        return blob, "", False
+    out = parse_windmill_result(raw, action=action, resource_env="WINDMILL_GCAL_RESOURCE")
+    if not out.ok:
+        definitive = (
+            (isinstance(blob, dict) and blob.get("status") == "error"
+             and not str(blob.get("http_status") or "").startswith("5"))
+            or bool(re.search(r"Windmill request failed: .*\b4\d\d\b", raw.split("\n", 1)[0]))
+        )
+        return None, sanitize_name(out.message, 80), not definitive
+    return out.data or {}, "", False
+
+
+def _event_times(s: dict) -> tuple[str, str]:
+    d = s["date"]
+    start = _hhmm(s.get("start_time"))
+    end = _hhmm(s.get("end_time"))
+    if not end:
+        h, m = int(start[:2]), int(start[3:5])
+        end = f"{min(h + 1, 23):02d}:{m:02d}"
+    return f"{d.isoformat()}T{start}:00", f"{d.isoformat()}T{end}:00"
+
+
+def _event_fields(s: dict) -> dict:
+    label = _KIND_LABEL.get(s.get("kind") or "", "")
+    disc = sanitize_name(s.get("discipline", ""))
+    start, end = _event_times(s)
+    desc = sanitize_name(s.get("description", ""), 200)
+    if s.get("location"):
+        desc += f"\nLocal: {sanitize_name(s['location'], 80)}"
+    return {
+        "title": f"{label}: {disc}" if label else disc,
+        "start_time": start, "end_time": end,
+        "description": (desc + f"\n[evi-study:{s['key']}]").strip(),
+    }
+
+
+def _publish_reminders(db, s: dict, chat_id: str, now: datetime) -> int:
+    """7 d and 1 d before at 09:00 (past ones skipped); once per (session, tag)."""
+    if s.get("kind") not in ("prova", "entrega"):
+        return 0
+    made = 0
+    label = "Prova" if s["kind"] == "prova" else "Entrega"
+    disc = sanitize_name(s.get("discipline", ""), 40)
+    for days, tag, when in REMINDER_OFFSETS:
+        due = datetime.combine(s["date"] - timedelta(days=days), time(REMINDER_HOUR), _tz())
+        if due <= now:
+            continue
+        text = f"{label} de {disc} {when} ({s['date'].strftime('%d/%m')})"
+        if db.create_study_reminder(s["key"], tag, text, due, chat_id) is not None:
+            made += 1
+    return made
+
+
+MAX_PER_TAP = 40
+_MAIN_CAL = (
+    "Não mexi na agenda: EVI_STUDY_CALENDAR_ID aponta para a agenda principal "
+    "(primary ou WINDMILL_CALENDAR_ID). Crie uma agenda Estudos separada e use o ID dela."
+)
+
+
+_NOT_GROUP = (
+    "Não mexi na agenda: EVI_STUDY_CALENDAR_ID precisa ser o ID de uma agenda secundária "
+    "(termina em @group.calendar.google.com), não um e-mail nem a agenda principal."
+)
+
+
+def _calendar_problem(require: bool) -> str:
+    """"" when the study calendar is usable; else the refusal text. The main calendar
+    (``primary`` or the day-to-day ``WINDMILL_CALENDAR_ID``) is never a study calendar."""
+    cal = study_calendar_id()
+    if not cal:
+        return _NO_CAL if require else ""
+    main = {"primary", (os.getenv("WINDMILL_CALENDAR_ID", "primary").strip() or "primary").casefold()}
+    if cal.casefold() in main:
+        return _MAIN_CAL
+    if not cal.casefold().endswith("@group.calendar.google.com"):
+        return _NOT_GROUP
+    return ""
+
+
+def _cancel_class(db, integration, s: dict, cal: str) -> str:
+    """Delete this flow's event for ``s`` (if it has an own ``event_id``) and only then mark it
+    removed and cancel its reminders. "" on success, else the failure reason (nothing changed)."""
+    if s.get("event_id"):
+        _, err, _ = _gcal_call(
+            integration, "delete_event",
+            {"calendar_id": s.get("calendar_id") or cal, "event_id": s["event_id"]},
+            "remover evento",
+        )
+        if err:
+            return err
+    db.set_study_session_status(s["key"], "removed")  # also clears event_id/calendar_id
+    db.cancel_study_reminders(s["key"])
+    return ""
+
+
+def _drop_moved_twin(db, new_key: str, old_key: str) -> None:
+    """After the in-place update of a moved class: the old row (known by KEY, from the publish
+    payload) goes away with its reminders, only if it is ``removed`` and holds no event."""
+    old = db.get_study_session(old_key)
+    if old and old.get("status") == "removed" and not old.get("event_id") and old_key != new_key:
+        db.cancel_study_reminders(old_key)
+        db.delete_study_session(old_key)
+
+
+def ensure_reminders(db, published: list[dict], chat_id: str, now: datetime | None = None) -> int:
+    """Idempotent: create the reminders that are missing for published provas/entregas
+    (``create_study_reminder`` claims a marker per session+tag). Never raises."""
+    now = now or datetime.now(_tz())
+    made = 0
+    for s in published:
+        if s.get("kind") in ("prova", "entrega"):
+            try:
+                made += _publish_reminders(db, s, chat_id, now)
+            except Exception as exc:  # noqa: BLE001
+                from services.soft_fail import soft_fail
+
+                soft_fail("study.ensure_reminders", exc)
+    return made
+
+
+def publish(payload: dict, chat_id, db_mod=None, integration=None, now: datetime | None = None,
+            ack=None) -> str:
+    """✅ on a ``study_publish``: Google calls and reminders. One honest line of result.
+
+    Never deletes anything (cancellations go through the ``study_remove`` question). At most
+    ``MAX_PER_TAP`` items per tap; the rest stay ``draft`` (re-send the .csv to continue).
+    LIMIT: there is no ``list_events`` to dedupe by the ``[evi-study:<key>]`` marker, so when a
+    ``schedule_event`` fails in a way that does not prove nothing was created (timeout, 5xx,
+    DB error right after), the item stays ``draft`` with no ``event_id`` and the message asks
+    the user to check the Estudos calendar before re-sending."""
+    problem = _calendar_problem(require=True)
+    if problem:
+        return problem
+    cal = study_calendar_id()
+    db = _db(db_mod)
+    if integration is None:
+        from integrations.factory import get_integration
+
+        integration = get_integration()
+    now = now or datetime.now(_tz())
+    drafts = []
+    for key in payload.get("keys") or []:
+        s = db.get_study_session(str(key))
+        if s and s.get("status") == "draft":  # published/removed: a re-tap never recreates it
+            drafts.append(s)
+    if ack:
+        ack("Publicando…")
+    created = updated = local = reminders = 0
+    failed: list[str] = []
+    maybe: list[str] = []
+    rem_failed = 0
+    for n, s in enumerate(drafts):
+        if n >= MAX_PER_TAP:
+            break
+        kind = s.get("kind")
+        name = sanitize_name(s.get("discipline", ""), 30)
+        try:
+            has_time = bool(_hhmm(s.get("start_time")))
+            if kind == "sem_aula" or not (has_time or s.get("event_id")):
+                # sem_aula row / item without a time: recorded locally, no Google call
+                db.set_study_session_status(s["key"], "published")
+                local += 1
+            elif s.get("event_id"):
+                _, err, _u = _gcal_call(
+                    integration, "update_event",
+                    {"calendar_id": s.get("calendar_id") or cal, "event_id": s["event_id"],
+                     **_event_fields(s)}, f"atualizar '{name}'")
+                if err:
+                    failed.append(err)
+                    continue
+                db.set_study_session_status(s["key"], "published")
+                old_key = (payload.get("moved_from") or {}).get(s["key"])
+                if old_key:
+                    _drop_moved_twin(db, s["key"], str(old_key))
+                updated += 1
+            else:
+                data, err, uncertain = _gcal_call(
+                    integration, "schedule_event", {"calendar_id": cal, **_event_fields(s)},
+                    f"agendar '{name}'")
+                if err or not (data or {}).get("event_id"):
+                    if uncertain or not err:
+                        maybe.append(name)
+                    else:
+                        failed.append(err)
+                    continue
+                try:
+                    db.set_study_session_event(s["key"], str(data["event_id"]), cal)
+                except Exception:  # noqa: BLE001 — created in Google, id not saved
+                    maybe.append(name)
+                    continue
+                db.set_study_session_status(s["key"], "published")
+                created += 1
+        except Exception as exc:  # noqa: BLE001 — one bad item must not stop the rest
+            failed.append(sanitize_name(str(exc), 80))
+            continue
+        try:  # published already: a reminder problem is not a publish failure
+            reminders += _publish_reminders(db, s, str(chat_id), now)
+        except Exception:  # noqa: BLE001
+            rem_failed += 1
+    parts = [f"{created} criada(s)", f"{updated} atualizada(s)"]
+    if local:
+        parts.append(f"{local} só registrada(s) (sem Google)")
+    parts.append(f"{reminders} lembrete(s)")
+    msg = "Publicado: " + ", ".join(parts) + "."
+    if failed:
+        reasons = "; ".join(dict.fromkeys(failed))[:200]
+        msg += f" {len(failed)} falharam: {reasons}. Seguem como rascunho: reenvie o .csv para tentar de novo."
+    if maybe:
+        msg += (f" {len(maybe)} podem ter sido criadas no Google sem eu confirmar "
+                f"({'; '.join(maybe[:3])}): verifique a agenda Estudos antes de reenviar o .csv.")
+    if rem_failed:
+        msg += (f" Publicada(s), mas os lembretes de {rem_failed} falharam — reenvie o .csv "
+                "para refazê-los.")
+    rest = max(0, len(drafts) - MAX_PER_TAP)
+    bad = len(failed) + len(maybe)
+    if rest or bad:
+        msg += (f" Publiquei {created + updated + local} de {len(drafts)}, falharam {bad}, "
+                f"restam {rest}; reenvie o .csv para continuar.")
+    return msg
+
+
+def remove(payload: dict, db_mod=None, integration=None, ack=None) -> str:
+    """✅ on a ``study_remove``: delete only events with an own ``event_id``; mark removed only
+    when the delete worked. ``cancel`` keys (aulas under a sem_aula) are re-checked first."""
+    problem = _calendar_problem(require=False)
+    if problem:
+        return problem
+    db = _db(db_mod)
+    cal = study_calendar_id()
+    if integration is None:
+        from integrations.factory import get_integration
+
+        integration = get_integration()
+    if ack:
+        ack("Removendo…")
+    cancel = {str(k) for k in payload.get("cancel") or []}
+    done = failed_n = skipped = 0
+    reasons: list[str] = []
+    for key in [*(payload.get("keys") or []), *sorted(cancel)]:
+        key = str(key)
+        s = db.get_study_session(key)
+        if not s or s.get("status") == "removed":
+            continue
+        if key in cancel:
+            sem = {}
+            for o in db.list_study_sessions(date_from=s["date"], date_to=s["date"]):
+                if o.get("kind") == "sem_aula" and o.get("status") != "removed":
+                    sem.setdefault(_day_disc(o.get("discipline", ""), o.get("date")), set()).add(
+                        _hhmm(o.get("start_time")))
+            if not _covered(sem, s.get("discipline", ""), s.get("date"), _hhmm(s.get("start_time"))):
+                skipped += 1  # the sem_aula is gone from the schedule: keep the class
+                continue
+        if s.get("event_id") and not (s.get("calendar_id") or cal):
+            err = "EVI_STUDY_CALENDAR_ID não definido"
+        else:
+            err = _cancel_class(db, integration, s, cal)
+        if err:
+            failed_n += 1
+            reasons.append(err)
+        else:
+            done += 1
+    msg = f"Removido(s): {done}."
+    if skipped:
+        msg += f" {skipped} mantido(s): a grade mudou."
+    if failed_n:
+        msg += f" {failed_n} falharam: {'; '.join(dict.fromkeys(reasons))[:200]}. Seguem como estão (reenvie o .csv para perguntar de novo)."
+    return msg
+
+
+def handle_callback(data: str, chat_id, db_mod=None, integration=None, ack=None) -> str:
+    """``s1:y|n:<id>`` -> result text. The id is consumed atomically (single use).
+    ``ack(text)`` is called (once) just before slow work starts, so the tap gets an answer."""
+    parts = str(data or "").split(":")
+    if len(parts) != 3 or parts[0] != "s1" or parts[1] not in ("y", "n") or not parts[2]:
+        return "Botão inválido."
+    got = consume_pending(parts[2], str(chat_id), _db(db_mod))
+    if got is None:
+        return _GONE
+    payload = got.get("payload") or {}
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    kind = got.get("kind")
+    if kind not in ("study_publish", "study_remove"):
+        return "Esse tipo de confirmação ainda não é tratado."
+    if parts[1] == "n":
+        return "Ok, nada publicado (rascunho mantido)." if kind == "study_publish" else "Ok, mantido."
+    if kind == "study_publish":
+        return publish(payload, chat_id, db_mod, integration, ack=ack)
+    return remove(payload, db_mod, integration, ack=ack)

@@ -15,7 +15,7 @@
   - Files: `windmill/f/integrations/update_event.py`, `windmill/f/integrations/delete_event.py`, `agent/integrations/windmill.py`, `agent/testing/sim/fake_google.py`, `tests/unit/test_sim_fake_windmill.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_sim_fake_windmill.py -q` e `./scripts/evi-test calendar`
 
-- [ ] 1.4 Fluxo no Telegram: `.csv` recebido → relatório + choques → ✅ publica na agenda "Estudos" → lembretes de prova/entrega
+- [x] 1.4 Fluxo no Telegram: `.csv` recebido → relatório + choques → ✅ publica na agenda "Estudos" → lembretes de prova/entrega
   - SCN-STUDY-01, SCN-STUDY-02, SCN-STUDY-03
   - Files: `agent/services/telegram_handler.py`, `agent/services/study.py`, `agent/services/reminders.py`, `tests/unit/test_study.py`, `tests/unit/test_telegram_handler.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_study.py tests/unit/test_telegram_handler.py -q`

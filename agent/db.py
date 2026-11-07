@@ -313,6 +313,12 @@ def _run_migrations() -> None:
                     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
                 );
                 CREATE INDEX IF NOT EXISTS study_material_session ON study_material (session_key);
+                CREATE TABLE IF NOT EXISTS study_reminders (
+                    session_key TEXT NOT NULL,
+                    tag TEXT NOT NULL,
+                    reminder_id INTEGER,
+                    PRIMARY KEY (session_key, tag)
+                );
                 CREATE TABLE IF NOT EXISTS study_pending (
                     id TEXT PRIMARY KEY,
                     kind TEXT NOT NULL,
@@ -2985,6 +2991,11 @@ def upsert_study_session(key: str, date, start_time, end_time, discipline: str, 
                 "discipline = EXCLUDED.discipline, kind = EXCLUDED.kind, "
                 "description = EXCLUDED.description, location = EXCLUDED.location, "
                 "row_hash = EXCLUDED.row_hash, "
+                # a revived (removed) class never inherits the old event id
+                "event_id = CASE WHEN study_sessions.status = 'removed' THEN NULL "
+                "ELSE study_sessions.event_id END, "
+                "calendar_id = CASE WHEN study_sessions.status = 'removed' THEN NULL "
+                "ELSE study_sessions.calendar_id END, "
                 "status = COALESCE(%s, study_sessions.status), updated_at = now()",
                 (key, date, start_time or None, end_time or None, discipline, kind,
                  description, location, row_hash, status, status),
@@ -3022,8 +3033,11 @@ def set_study_session_status(key: str, status: str) -> bool:
     with _conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "UPDATE study_sessions SET status = %s, updated_at = now() WHERE key = %s",
-                (status, key),
+                "UPDATE study_sessions SET status = %s, updated_at = now(), "
+                "event_id = CASE WHEN %s = 'removed' THEN NULL ELSE event_id END, "
+                "calendar_id = CASE WHEN %s = 'removed' THEN NULL ELSE calendar_id END "
+                "WHERE key = %s",
+                (status, status, status, key),
             )
             changed = cur.rowcount > 0
         conn.commit()
@@ -3129,6 +3143,99 @@ def consume_study_pending(pending_id: str, chat_id: str) -> Dict[str, Any] | Non
             row = cur.fetchone()
         conn.commit()
     return {"kind": row[1], "payload": row[0]} if row else None
+
+
+def create_study_reminder(session_key: str, tag: str, text: str, due_at, chat_id: str) -> int | None:
+    """Reminder for a class (``created_from='study'``), at most once per (session, tag):
+    the marker row is claimed first, so a re-import or a re-tap never duplicates it.
+    Returns the reminder id, or None when it already existed."""
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO study_reminders (session_key, tag) VALUES (%s, %s) "
+                "ON CONFLICT DO NOTHING",
+                (session_key, tag),
+            )
+            if cur.rowcount == 0:
+                conn.commit()
+                return None
+            cur.execute(
+                "INSERT INTO reminders (text, due_at, repeat, chat_id, created_from) "
+                "VALUES (%s, %s, NULL, %s, 'study') RETURNING id",
+                (text, due_at, str(chat_id)),
+            )
+            rid = cur.fetchone()[0]
+            cur.execute(
+                "UPDATE study_reminders SET reminder_id = %s WHERE session_key = %s AND tag = %s",
+                (rid, session_key, tag),
+            )
+        conn.commit()
+    return rid
+
+
+def transfer_study_event(old_key: str, new_key: str) -> bool:
+    """Move the Google event of a rescheduled class from ``old_key`` to ``new_key`` in ONE
+    transaction: the new row gets ``event_id``/``calendar_id`` and the old row becomes
+    ``removed`` with both NULL, so no two rows ever hold the same event. False when the old
+    row has no event or either row is missing (nothing changes)."""
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT event_id, calendar_id FROM study_sessions WHERE key = %s "
+                        "FOR UPDATE", (old_key,))
+            row = cur.fetchone()
+            if not row or not row[0]:
+                conn.rollback()
+                return False
+            cur.execute(
+                "UPDATE study_sessions SET event_id = %s, calendar_id = %s, updated_at = now() "
+                "WHERE key = %s", (row[0], row[1], new_key))
+            if cur.rowcount == 0:
+                conn.rollback()
+                return False
+            cur.execute(
+                "UPDATE study_sessions SET event_id = NULL, calendar_id = NULL, "
+                "status = 'removed', updated_at = now() WHERE key = %s", (old_key,))
+        conn.commit()
+    return True
+
+
+def cancel_study_reminders(session_key: str) -> int:
+    """Cancel the PENDING reminders made for a class, then drop the markers of those that
+    were handled. A reminder whose cancel failed keeps its marker (never a pending reminder
+    without marker). Returns how many reminders were cancelled."""
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT tag, reminder_id FROM study_reminders WHERE session_key = %s",
+                        (session_key,))
+            rows = cur.fetchall()
+    cancelled = 0
+    for tag, rid in rows:
+        if rid is not None:
+            try:
+                cancelled += 1 if cancel_reminder(rid) else 0
+            except Exception:  # noqa: BLE001 — keep the marker, try again on a later cancel
+                continue
+        with _conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM study_reminders WHERE session_key = %s AND tag = %s",
+                            (session_key, tag))
+            conn.commit()
+    return cancelled
+
+
+def invalidate_study_pending(chat_id: str, kinds) -> int:
+    """Mark as consumed the unconsumed pendings of ``kinds`` for this chat (a newer import
+    supersedes older buttons)."""
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE study_pending SET consumed_at = now() "
+                "WHERE chat_id = %s AND kind = ANY(%s) AND consumed_at IS NULL",
+                (str(chat_id), list(kinds)),
+            )
+            n = cur.rowcount
+        conn.commit()
+    return n
 
 
 def purge_expired_study_pending(keep_consumed_days: int = 7) -> int:

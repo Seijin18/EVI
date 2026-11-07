@@ -328,6 +328,86 @@ def handle_policy_callback(cq: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": True, "callback": res.status, "answer": shown}
 
 
+def handle_study_callback(cq: Dict[str, Any]) -> Dict[str, Any]:
+    """✅/✖ on a study publish/remove question (``s1:y|n:<id>``). Never the LLM.
+
+    Chat AND sender must be on the allowlist (fail closed if either is missing); the
+    pending id is single-use, so a second tap changes nothing."""
+    from services import study
+    from services import telegram_notify as tn
+
+    msg = cq.get("message") or {}
+    chat_id = (msg.get("chat") or {}).get("id")
+    from_id = (cq.get("from") or {}).get("id")
+    if chat_id is None or from_id is None or not (_chat_allowed(chat_id) and _chat_allowed(from_id)):
+        _log.info("telegram study callback from disallowed chat/sender ignored")
+        return {"ok": True, "skipped": "chat not allowed"}
+    cq_id = str(cq.get("id") or "")
+    message_id = msg.get("message_id")
+    acked: list[bool] = []
+
+    def ack(text: str) -> None:  # before the slow Google calls: Telegram answers expire fast
+        tn.answer_callback(cq_id, text)
+        acked.append(True)
+
+    try:
+        answer = study.handle_callback(str(cq.get("data") or ""), chat_id, ack=ack)
+    except Exception as exc:
+        from services.soft_fail import soft_fail
+
+        soft_fail("telegram_handler.study_callback", exc)
+        tn.answer_callback(cq_id, "Não consegui concluir agora. Tente de novo.")
+        return {"ok": True, "callback": "error"}
+    if not acked:
+        tn.answer_callback(cq_id, answer[:190])
+    if message_id is not None:
+        tn.edit_message_text(chat_id, message_id, answer)
+    return {"ok": True, "callback": "study", "answer": answer}
+
+
+def _study_csv_turn(message: Dict[str, Any], doc: Dict[str, Any]) -> Dict[str, Any]:
+    """Owner's ``.csv`` (not forwarded) -> import report with ✅/✖ buttons. No LLM; replies
+    are PLAIN text (names come from the file)."""
+    from services import study, study_csv
+
+    chat_id = (message.get("chat") or {}).get("id")
+    from_id = (message.get("from") or {}).get("id")
+    forwarded = any(
+        message.get(k) for k in ("forward_origin", "forward_from", "forward_from_chat", "forward_date")
+    )
+    if forwarded or from_id is None or not _chat_allowed(from_id):
+        return {"ok": True, "skipped": "not owner"}
+
+    def send(replies: list) -> Dict[str, Any]:
+        sent = False
+        for r in replies:
+            sent = bool(send_telegram_message(r.text, chat_id=chat_id, reply_markup=r.keyboard)) or sent
+        return {"ok": True, "study_import": True, "telegram_sent": sent,
+                "response": "\n\n".join(r.text for r in replies)}
+
+    size = doc.get("file_size")
+    if isinstance(size, (int, float)) and size > study_csv.MAX_BYTES:
+        return send([study.Reply("Arquivo grande demais (máximo 1 MB). Não criei nada.")])
+    try:
+        import os
+
+        from services.telegram_poller import _scrub, download_file, get_file_path
+
+        token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+        try:
+            raw = download_file(token, get_file_path(token, str(doc.get("file_id", ""))),
+                                study_csv.MAX_BYTES)
+        except Exception as exc:
+            _log.warning("study csv download failed: %s", _scrub(exc, token))
+            return send([study.Reply("Não consegui baixar o arquivo. Tente enviar de novo.")])
+        return send(study.import_csv(raw, chat_id))
+    except Exception as exc:
+        from services.soft_fail import soft_fail
+
+        soft_fail("telegram_handler.study_csv", exc)
+        return send([study.Reply("Não consegui importar a grade agora. Nada foi publicado.")])
+
+
 _REACTION_FEEDBACK = {"👍": "up", "👎": "down"}
 
 
@@ -612,8 +692,11 @@ def process_telegram_update(
 ) -> Dict[str, Any]:
     """Process one Telegram update dict; invoke_chat(message, session_id) -> {response: ...}."""
     if update.get("callback_query"):
-        if str((update["callback_query"] or {}).get("data") or "").startswith("p1:"):
+        cq_data = str((update["callback_query"] or {}).get("data") or "")
+        if cq_data.startswith("p1:"):
             return handle_policy_callback(update["callback_query"])
+        if cq_data.startswith("s1:"):
+            return handle_study_callback(update["callback_query"])
         return handle_briefing_callback(update["callback_query"])
     if update.get("message_reaction"):
         return handle_briefing_reaction(update["message_reaction"])
@@ -626,6 +709,12 @@ def process_telegram_update(
         attachment = _voice_attachment(message)
         if attachment:
             return _voice_turn(message, attachment, invoke_chat)
+        doc = message.get("document")
+        if isinstance(doc, dict):
+            from services import study
+
+            if study.is_csv_document(doc):
+                return _study_csv_turn(message, doc)
         return {"ok": True, "skipped": "no text"}
 
     text = message["text"]

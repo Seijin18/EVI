@@ -65,9 +65,13 @@ def clean_text(text: str, limit: int = MAX_DESC) -> str:
     return " ".join(_CTRL.sub(" ", text or "").split())[:limit]
 
 
-def session_key(discipline: str, day: date, start: str) -> str:
-    """Stable id of a class: sha1(discipline, date, start)[:16]; ignores case and accents."""
+def session_key(discipline: str, day: date, start: str, kind: str = "aula") -> str:
+    """Stable id of a class: sha1(discipline, date, start)[:16]; ignores case and accents.
+    A ``sem_aula`` marker has its own key space, so "sem_aula 08:00" and "aula 08:00" of the
+    same discipline and day are two rows, not a duplicate."""
     base = f"{fold(normalize_discipline(discipline))}|{day.isoformat()}|{start}"
+    if kind == "sem_aula":
+        base += "|sem_aula"
     return hashlib.sha1(base.encode("utf-8")).hexdigest()[:16]
 
 
@@ -188,7 +192,7 @@ def parse(raw: bytes | str) -> ParseResult:
             problems.append(f"curso desconhecido '{clean_text(cell(rec, 'curso'), 20)}' (use {', '.join(COURSES)})")
         key = ""
         if not problems:
-            key = session_key(disc, day, start)  # type: ignore[arg-type]
+            key = session_key(disc, day, start, kind)  # type: ignore[arg-type]
             if key in seen:
                 problems.append(f"duplicada da linha {seen[key]} (mesma disciplina, data e início)")
         if problems:

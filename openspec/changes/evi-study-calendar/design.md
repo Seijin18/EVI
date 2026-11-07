@@ -109,3 +109,19 @@ backup-restore e answer-validation); valem as decisões acima, com:
 - **Backup**: `watched_folders/estudos` **entra** no backup cifrado (novo tar `estudos.tar.gpg`, só se o diretório
   existir), senão restaurar o banco deixaria `study_material.path` apontando para nada (task 2.3).
 - **Testes**: o fake do Google ganha PATCH/DELETE de evento (task 1.3).
+
+### Decisões da revisão da task 1.4 (2026-11-07)
+
+- **Publicar nunca apaga**: o `sem_aula` cancela aulas só pela pergunta de remoção (`study_remove`), que as lista
+  ("Sem aula: <disciplina> dd/mm hh:mm"); a aula só vira `removed` se o `delete_event` deu certo. A linha `sem_aula`
+  é um registro (`published`, sem Google) e suprime as aulas correspondentes em reimportações.
+- **Mudança de horário = atualização no lugar**: linha sumida + linha nova com a mesma disciplina, data e tipo
+  (pareamento único) vira `update_event` sobre o `event_id` antigo, com nova chave; pareamento ambíguo mantém
+  criar + perguntar remoção. Lembretes são cancelados e refeitos com a sessão.
+- **Publicação**: síncrona, no máximo 40 itens por ✅ (o resto fica `draft`; reenviar o `.csv` continua), `answer_callback`
+  antes do laço. Sem `list_events` não há como deduplicar um evento criado cuja resposta deu timeout: a mensagem manda
+  verificar a agenda Estudos antes de reenviar.
+- **Pendências obsoletas**: cada novo import do dono invalida `study_publish`/`study_remove` anteriores ainda não
+  consumidas, e remover reconfirma que a sessão continua marcada.
+- **Calendário**: `EVI_STUDY_CALENDAR_ID` igual a `primary` ou ao `WINDMILL_CALENDAR_ID` é recusado.
+- **Choques**: só **dentro da grade** (sem consultar a agenda real com `list_events`; fica para um change futuro).
