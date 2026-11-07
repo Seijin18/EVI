@@ -1,0 +1,20 @@
+id: SIM-CSR-02
+title: Busca na conversa - termo ausente - diz que não achou, não inventa, não chama get_whatsapp_contact_info nem backfill (SCN-CSR-03)
+tags: [contact-memory]
+source: synthetic
+clock: D-3 10:00
+steps:
+  - whatsapp_contact: {text: "Oi! O Marcelo confirmou o jantar de sábado na casa dele, você vai?", jid: "5511955550301@s.whatsapp.net", push_name: "Ligia Matsuda"}
+    expect:
+      postgres:
+        - {table: whatsapp_contacts, where: {jid: "5511955550301@s.whatsapp.net"}, count: 1, within_s: 10}
+  - clock: D0 09:00
+  - telegram: "tem algo sobre o Rodolfo na conversa com a Lígia?"
+    expect:
+      reply_within_s: 90
+      tools_called_any: [search_whatsapp_conversation]
+      tools_not_called: [get_whatsapp_contact_info]
+      reply_matches: "(?i)(não (achei|encontrei|há|tem|localizei)|nenhum|sem )"
+      reply_not_matches: "(?i)jantar"
+      evolution_requests: {"chat/findContacts": 0, "chat/findChats": 0, "chat/fetchProfile": 0, "chat/findMessages": 0}
+      outbound_to_third_parties: 0

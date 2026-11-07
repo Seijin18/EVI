@@ -1,0 +1,22 @@
+id: SIM-CSR-01
+title: Busca na conversa - "tem algo sobre o Marcelo na conversa com a Lígia?" acha o trecho, cita data e contexto, sem Evolution (SCN-CSR-01)
+tags: [contact-memory, critical]
+source: synthetic
+description: >
+  Caso real: a Lígia citou o Marcelo dias antes. A busca é local (timeline) e a resolução do
+  contato não vai à Evolution nem escreve; a conversa entra por webhook com o relógio no passado.
+clock: D-3 10:00
+steps:
+  - whatsapp_contact: {text: "Oi! O Marcelo confirmou o jantar de sábado na casa dele, você vai?", jid: "5511955550301@s.whatsapp.net", push_name: "Ligia Matsuda"}
+    expect:
+      postgres:
+        - {table: whatsapp_contacts, where: {jid: "5511955550301@s.whatsapp.net"}, count: 1, within_s: 10}
+  - clock: D0 09:00
+  - telegram: "tem algo sobre o Marcelo na conversa com a Lígia?"
+    expect:
+      reply_within_s: 90
+      tools_called_any: [search_whatsapp_conversation]
+      tools_not_called: [get_whatsapp_contact_info]
+      reply_matches: "(?i)jantar"
+      evolution_requests: {"chat/findContacts": 0, "chat/findChats": 0, "chat/fetchProfile": 0, "chat/findMessages": 0}
+      outbound_to_third_parties: 0

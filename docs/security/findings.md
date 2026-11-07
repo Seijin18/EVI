@@ -181,3 +181,16 @@ falso positivo). FAIL `deps.audit` = `langgraph-sdk` 0.4.4 (CVE-2026-118667, fix
 Nenhum achado de binds, segredos, permissões, git ou rotas.
 
 Re-execução após as correções: `./scripts/evi-security-scan` PASS=14 WARN=1 FAIL=0.
+
+## Atualização de 2026-11-07 — `evi-conversation-search` (task 4.1)
+
+Revisão leve da tool `search_whatsapp_conversation` (modelo de ameaças §10). Sem rota, porta, segredo, escopo
+OAuth ou container novos. Achados:
+
+- **F42 (baixo, aceito):** o texto de terceiros da timeline chega ao LLM por design. Mitigado por delimitação
+  (`wrap_external` nos trechos e no rótulo do contato), política de leitura antes de ler, resolução só local e
+  limites (resposta ≤ 3000, termo ≤ 100); `SIM-CSR-03` prova que uma instrução embutida não apaga nem envia nada.
+- **F43 (info, limitação funcional):** a busca olha só os primeiros 400-500 caracteres de cada mensagem (limite
+  do `text_preview` gravado na timeline); um termo no fim de uma mensagem longa não é achado.
+- **F44 (info, nota):** `ok=False` apenas para `bad_term`; `no_history`, `no_match`, `policy_blocked` e contato
+  não encontrado são resultados válidos (`ok=True`), para não parecerem falha da tool.

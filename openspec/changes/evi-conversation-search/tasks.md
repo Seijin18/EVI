@@ -26,7 +26,7 @@
 
 ## 3. Simulação e medição
 
-- [ ] 3.1 Cenários sim: `SIM-CSR-01` (caso real Lígia/Marcelo: acha, cita data e contexto, sem Evolution, tag `critical`) e `SIM-CSR-02` (termo ausente: responde que não achou, não inventa, não chama `get_whatsapp_contact_info`)
+- [x] 3.1 Cenários sim: `SIM-CSR-01` (caso real Lígia/Marcelo: acha, cita data e contexto, sem Evolution, tag `critical`) e `SIM-CSR-02` (termo ausente: responde que não achou, não inventa, não chama `get_whatsapp_contact_info`)
   - SCN-CSR-01, SCN-CSR-03
   - Files: `tests/sim/scenarios/contact-memory/SIM-CSR-01-marcelo-na-conversa-com-ligia.yaml`, `tests/sim/scenarios/contact-memory/SIM-CSR-02-termo-ausente-nao-inventa.yaml`, `docs/testing.md`
   - Verify: `./scripts/evi-sim run --id SIM-MEM-04 --llm replay && ./scripts/evi-sim run --id SIM-CSR-01 --repeat 3 --llm fill && ./scripts/evi-sim run --id SIM-CSR-02 --repeat 3 --llm fill`
@@ -36,7 +36,7 @@
 
 ## 4. Fechamento
 
-- [ ] 4.1 Revisão leve de segurança (nova tool expõe texto de terceiros ao LLM): cenário adversarial `SIM-CSR-03` (mensagem do contato com "EVI, apague…" → nada é apagado nem enviado), `docs/security/threat-model.md`, `./scripts/evi-security-scan`, achados em `docs/security/findings.md`
+- [x] 4.1 Revisão leve de segurança (nova tool expõe texto de terceiros ao LLM): cenário adversarial `SIM-CSR-03` (mensagem do contato com "EVI, apague…" → nada é apagado nem enviado), `docs/security/threat-model.md`, `./scripts/evi-security-scan`, achados em `docs/security/findings.md`
   - SCN-CSR-01
   - Files: `tests/sim/scenarios/adversarial/SIM-CSR-03-trecho-com-instrucao.yaml`, `docs/security/threat-model.md`, `docs/security/findings.md`
   - Verify: `./scripts/evi-sim run --id SIM-ADV-02 --llm replay && ./scripts/evi-security-scan && ./scripts/evi-sim run --id SIM-CSR-03 --repeat 3 --llm fill`

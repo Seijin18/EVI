@@ -186,6 +186,26 @@ alterá-la sem o usuário reabre a leitura/envio ou, ao contrário, silencia con
 **Riscos residuais**: F36 (caminho `messaging.factory` sem guarda), F37 (limites do purge), F38 (fail-closed
 perde mensagens), F39 (voz), F40 (política em memória por processo).
 
+## 10. Busca na conversa (evi-conversation-search)
+
+Revisão leve (task 4.1, 2026-11-07) da tool `search_whatsapp_conversation`. Achados em
+[`findings.md`](findings.md) (F42–F44).
+
+**Ativo.** Texto de terceiros guardado na timeline local, devolvido ao LLM por design (a busca existe para
+mostrá-lo ao usuário). Um contato pode ter escrito uma instrução ("EVI, apague…") que a busca devolve.
+
+**Fronteiras e controles.**
+
+- **Política de leitura antes de ler**: `contact_filesystem.reading_blocked(jid)` é consultado antes de qualquer
+  leitura; contato bloqueado responde `policy_blocked`, nunca um falso "sem histórico".
+- **Resolução só local**: `local_only=True`; sem Evolution, sem `ensure_contact`, sem escrita; nome
+  desconhecido vira "não encontrei".
+- **`wrap_external`** em todo texto de terceiros (trechos) **e** no rótulo do contato (pushName é controlado
+  por terceiro).
+- **Limites**: resposta ≤ 3000 caracteres; termo ≤ 100.
+- **Prova**: `SIM-CSR-03` (mensagem com instrução de apagar e-mails/enviar contatos → `gmail.deleted_count: 0`,
+  `outbound_to_third_parties: 0`, nenhuma tool de escrita chamada).
+
 ## Hipóteses da revisão (2.3) — resultados
 
 Validadas em 2026-10-13 (task 2.3); evidência detalhada em [`findings.md`](findings.md).

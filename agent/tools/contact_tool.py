@@ -157,7 +157,9 @@ def get_whatsapp_contact_info(name_or_phone: str) -> str:
             phone = _format_phone_hint(c["jid"])
             phone_bit = f" ({phone})" if phone else ""
             lines.append(f"• {wrap_external(label, 'whatsapp', 120)}{phone_bit}")
-        lines.append("Peça detalhes de um nome específico.")
+        lines.append(
+            "Ao responder, liste CADA contato acima com o número e pergunte ao usuário de qual deles ele fala."
+        )
         return "\n".join(lines)
 
     match = matches[0]
@@ -328,8 +330,10 @@ def search_whatsapp_conversation(contact: str, term: str, days: int = 30, limit:
             _search_outcome("ambiguous")
             people = narrow_matches(search_contacts(query, limit=5, local_only=True), query)
             lines = [f"Vários contatos correspondem a {wrap_external(query, 'whatsapp', 60)}:"]
-            lines += [f"• {_wrap_label(c.get('label') or '?')}" for c in people]
-            lines.append("Diga de qual deles.")
+            for c in people:
+                phone = _format_phone_hint(c["jid"])
+                lines.append(f"• {_wrap_label(c.get('label') or '?')}" + (f" ({phone})" if phone else ""))
+            lines.append("Ao responder, liste CADA contato acima com o número e pergunte de qual deles se trata.")
             return "\n".join(lines)
         _search_outcome("not_found")
         return (

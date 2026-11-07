@@ -30,6 +30,21 @@ cp scripts/systemd/evi-stack.service ~/.config/systemd/user/ \
 Desinstalar: `systemctl --user disable evi-stack.service`. O `make down` continua desligando a stack e o
 watchdog; o próximo boot só a sobe de novo se esse serviço estiver habilitado.
 
+## Busca na conversa (`search_whatsapp_conversation`)
+
+Pergunta como "tem algo sobre o Marcelo na conversa com a Lígia?" usa a ferramenta `search_whatsapp_conversation`
+(contato, termo, dias, limite), que procura **na timeline local** do contato: sem LLM extra, sem Evolution, sem escrever nada.
+
+- **O que é buscado**: o texto guardado de cada mensagem (só os primeiros ~400–500 caracteres, o limite do
+  `text_preview`), sem acento e sem diferenciar maiúsculas; todas as palavras do termo na mesma mensagem; o prefixo
+  `[eu]`/`[Nome]` não entra na busca; mensagens de grupo gravadas na conversa direta são ignoradas.
+- **Limites**: só conversas diretas; termo até 100 caracteres; no máximo 20 acertos; resposta até 3000 caracteres
+  ("mostrando N de M"); contexto de uma mensagem antes e depois.
+- **Privacidade**: se você mandou "para de ler <nome>", a busca responde que a leitura está desligada e não mostra
+  nada; se a política não puder ser verificada, também recusa. Texto de terceiros vai delimitado.
+- **Sem histórico local**: a resposta oferece buscar na Evolution ("aprenda sobre <nome>"), mas nunca faz isso sozinha.
+- **Medição**: o relatório semanal ganha a seção "Busca na conversa" (usos, % `hit`/`no_history`/`policy_blocked`, p95).
+
 ## Identidade dos contatos (`scripts/evi-contacts`)
 
 `whatsapp_contacts` guarda, por JID, o tipo (`kind`: pessoa, grupo, `@lid`, outro), o telefone validado
