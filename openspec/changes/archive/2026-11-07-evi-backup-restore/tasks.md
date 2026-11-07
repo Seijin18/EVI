@@ -34,7 +34,7 @@
   - Files: `docs/operations.md`, `docs/security/threat-model.md`, `docs/security/findings.md`, `openspec/BACKLOG.md`, `Progress.md`
   - Verify: `./scripts/evi-security-scan`, `openspec validate --specs`
 
-- [ ] 3.3 Execução real com chave GPG efêmera num diretório temporário (apagado ao final): backup + verify completo sobre o banco real, tempo e tamanho registrados; gates
+- [x] 3.3 Execução real com chave GPG efêmera num diretório temporário (apagado ao final): backup + verify completo sobre o banco real, tempo e tamanho registrados; gates
   - SCN-BKP-03
   - Files: `openspec/BACKLOG.md`, `Progress.md`
   - Verify: `./scripts/evi-backup && ./scripts/evi-backup --verify`, `PYTHONPATH=agent python3 -m pytest tests/unit -q`, `./scripts/evi-test smoke`, `ruff check agent/ --select E,W,F --ignore E501`

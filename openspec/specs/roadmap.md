@@ -321,6 +321,11 @@ Perplexity: "toda sexta 18h, resuma meus e-mails da semana".
 Change: [`evi-extraction-precision`](../changes/archive/2026-10-20-evi-extraction-precision/proposal.md).
 As-built: dívida de resposta ignora acenos ("Boa" logo após fala do usuário, vocabulário v3) e só consulta o juiz LLM (`DEBT`, OpenRouter ZDR) em mensagens ambíguas, com veredito guardado por mensagem e falha segura (sem veredito = continua dívida); o item mostra a última fala do usuário. Tarefas por regex **sem data** passam pelo juiz `TASK` (`needs_eval`, ≤ 6 tentativas, fallback 48 h). Reações 👍/👎 (`message_reaction`) em mensagem do briefing ou de resposta do chat viram feedback. `llm-eval debt` 100 % (28), `llm-eval task` 97–100 % (32).
 
+### Etapa 42 — Backup e restauração — `evi-backup-restore` — **Done** (2026-11-07)
+
+Change: [`evi-backup-restore`](../changes/archive/2026-11-07-evi-backup-restore/proposal.md).
+As-built: `scripts/evi-backup` (Python stdlib): `pg_dump`/`pg_dumpall` e `tar` (dentro do `agent-api`, onde o root lê tudo; ilegível = falha) em pipeline para `gpg` sem texto puro em disco; manifesto com SHA-256, tamanhos, `tar_entries` e contagens antes/depois; `.partial` → rename; retenção 7 diários + 4 semanais; segundo destino por `rsync` para `.partial`; flock, timeouts, estado em `~/.local/state/evi/backup.json`. `--verify` confere integridade sem chave privada; `--verify-key <arquivo>` (informada na hora, GNUPGHOME temporário) restaura num container descartável sem rede e compara contagens no intervalo [mín, máx]. Timers de usuário (03:30 e domingo 05:30). Watchdog alerta uma vez acima de 36 h ou verify falho; `make status` mostra a idade. Execução real com chave efêmera: 25,4 MB em 8,9 s; restauração completa em 9,2 s com 512 MB. F13 fechado (F45–F48 novos). Ativar: criar a chave GPG, guardar a privada fora da máquina, definir `EVI_BACKUP_GPG_RECIPIENT` e instalar os timers.
+
 ### Etapa 41 — Busca na conversa — `evi-conversation-search` — **Done** (2026-11-07)
 
 Change: [`evi-conversation-search`](../changes/archive/2026-11-07-evi-conversation-search/proposal.md).

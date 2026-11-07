@@ -202,11 +202,11 @@ backup escolhido (`D=data/backups/daily/AAAAMMDD-HHMM`; `set -a; . ./.env; set +
 
    ```bash
    docker compose up -d agent-api
-   gpg -d $D/contact_memory.tar.gpg | docker compose exec -T agent-api tar -C /data/contact_memory -xf -
+   gpg -d $D/contact_memory.tar.gpg | docker compose exec -T agent-api tar -C /data -xf -
    gpg -d $D/workspace.tar.gpg      | docker compose exec -T agent-api tar -C /workspace -xf -
    ```
 
-   (`contact_memory.tar` guarda o subdiretório `contact_memory/`: se aparecer um nível a mais, use `-C /data`.)
+   (`contact_memory.tar` guarda o subdiretório `contact_memory/`, por isso a extração é em `-C /data`; `workspace.tar` guarda o conteúdo direto, extraído em `/workspace`.)
 5. `.env`: `gpg -d $D/env.gpg > .env.restored && chmod 600 .env.restored`, confira e mova para `.env`.
 6. `docker compose up -d` e `make status`.
 
