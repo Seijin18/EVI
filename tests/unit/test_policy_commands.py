@@ -79,7 +79,9 @@ def test_scn_pol_04_two_anas_list_numbers_and_change_nothing(env):
 def test_choice_out_of_range_reasks_and_other_text_drops(env):
     env.known = [ANA1, ANA2]
     cp.begin_policy_change("ingest_off", "Ana", OWNER)
-    assert "1 a 2" in cp.answer_choice(OWNER, "7").text
+    assert cp.answer_choice(OWNER, "7") is None  # out of range: list dropped, normal flow
+    assert cp.answer_choice(OWNER, "1") is None
+    cp.begin_policy_change("ingest_off", "Ana", OWNER)
     assert cp.answer_choice(OWNER, "oi tudo bem") is None
     assert cp.answer_choice(OWNER, "1") is None  # list dropped
     assert env.sets == []
@@ -257,4 +259,4 @@ def test_more_than_nine_candidates_is_announced(env):
     r = cp.begin_policy_change("ingest_off", "Ana", OWNER)
     assert "Mostrando 9 de 12" in r.text and "9. " in r.text and "10. " not in r.text
     assert env.sets == []
-    assert "1 a 9" in cp.answer_choice(OWNER, "10").text
+    assert cp.answer_choice(OWNER, "10") is None  # out of range drops the list

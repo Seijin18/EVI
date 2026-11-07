@@ -643,6 +643,36 @@ def process_telegram_update(
             extra={"chat_command": True},
         )
 
+    from_id = (message.get("from") or {}).get("id")
+    if not forwarded and from_id is not None and _chat_allowed(from_id):
+        # Contact-policy commands: only the owner's own typed text, never forwarded content
+        # (chat AND sender allowlisted, same guard as the p1: callback).
+        try:
+            from services.chat_commands import try_policy_command
+
+            pol = try_policy_command(text, chat_id)
+        except Exception as exc:
+            from services.soft_fail import soft_fail
+            soft_fail("telegram_handler.policy_command", exc)
+            pol = None
+        if pol is not None:
+            # PLAIN text on purpose (third-party names): no parse_mode, no format_for_telegram.
+            result = send_telegram_message(pol.text, chat_id=chat_id, reply_markup=pol.keyboard)
+            log_telegram_turn(  # audit without third-party names: the user's command only
+                session_id,
+                text,
+                "[política]",
+                [{"type": "policy_command", "tool": "policy_command"}],
+                telegram_sent=bool(result),
+            )
+            return {
+                "ok": True,
+                "response": pol.text,
+                "session_id": session_id,
+                "telegram_sent": bool(result),
+                "policy_command": True,
+            }
+
     if not forwarded:
         # "nomeia N <nome>" / "ignora N" on the Monday briefing's unnamed-conversation items.
         try:

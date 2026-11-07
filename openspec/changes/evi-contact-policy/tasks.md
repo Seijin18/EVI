@@ -22,10 +22,10 @@
   - Files: `agent/services/contact_policy.py`, `agent/services/telegram_handler.py`, `tests/unit/test_contact_policy.py`, `tests/unit/test_telegram_handler.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_contact_policy.py tests/unit/test_telegram_handler.py -q`
 
-- [ ] 2.2 Comandos `para de ler`/`volta a ler`, `não envia para`/`pode enviar para`, `libera`/`bloqueia o grupo`, `/privacidade`; `/ajuda` atualizado
+- [x] 2.2 Comandos `para de ler`/`volta a ler`, `não envia para`/`pode enviar para`, `libera`/`bloqueia o grupo`, `/privacidade`; `/ajuda` atualizado
   - SCN-POL-04, SCN-POL-05
-  - Files: `agent/services/chat_commands.py`, `agent/services/telegram_handler.py`, `tests/unit/test_chat_commands.py`, `tests/unit/test_telegram_handler.py`
-  - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_chat_commands.py tests/unit/test_telegram_handler.py -q`
+  - Files: `agent/services/chat_commands.py`, `agent/services/telegram_handler.py`, `agent/services/help_text.py`, `tests/unit/test_policy_chat_commands.py`, `tests/unit/test_telegram_handler.py`
+  - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_policy_chat_commands.py tests/unit/test_policy_commands.py tests/unit/test_chat_commands.py tests/unit/test_telegram_handler.py -q`
 
 - [ ] 2.3 Apagar dados do contato bloqueado (`purge`: diretório do contato, `wa_conversation_state`, `pending_commitments`, `awaiting_dismissed`, vereditos; aliases incluídos) só com ✅
   - SCN-POL-06

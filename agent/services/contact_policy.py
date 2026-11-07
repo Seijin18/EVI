@@ -261,7 +261,8 @@ def set_policy(
 
 
 def list_restricted() -> List[Dict[str, Any]]:
-    """Contacts with ingest or send blocked, plus groups with ingest enabled."""
+    """Contacts with ingest or send blocked, plus groups with ingest enabled (in legacy mode
+    also the groups explicitly blocked)."""
     import db
 
     _ensure_seeded()
@@ -269,7 +270,8 @@ def list_restricted() -> List[Dict[str, Any]]:
     out = []
     for r in db.list_contact_policies():
         if r["kind"] == "group":
-            keep = bool(r["ingest"])
+            # Legacy mode (SKIP_GROUPS=false): every group is on, so what matters is the blocked ones.
+            keep = bool(r["ingest"]) or not _skip_groups()
         else:
             keep = not r["ingest"] or not r["send"]
         if keep:
@@ -457,6 +459,15 @@ def _groups_by_name(q: str) -> List[Dict[str, Any]]:
         return []
 
 
+def _covers(label: str, q: str) -> bool:
+    """Whole query must match the name (every token of the query inside the label); a multi-word
+    sentence never matches a short contact name contained in it."""
+    from services.evolution_discovery import fold
+
+    lab = fold(label)
+    return all(t in lab for t in fold(q).split())
+
+
 def resolve_target(raw: str, kind_hint: str | None = None) -> Resolution:
     """Resolve a typed target (name, number or group name) to 0/1/N candidates, in code.
 
@@ -492,12 +503,16 @@ def resolve_target(raw: str, kind_hint: str | None = None) -> Resolution:
             soft_fail("contact_policy.resolve_name", exc)
             found = []
         found_c = _dedupe([_cand(c["jid"], c.get("label") or "") for c in found if c.get("jid")])
+        if len(q.split()) > 1:
+            found_c = [c for c in found_c if _covers(c["label"], q)]
         groups = [c for c in found_c if c["kind"] == "group"]
         people = [c for c in found_c if c["kind"] != "group"]
         if kind_hint == "group":
             cands = _dedupe(groups + _groups_by_name(q))
         else:
             cands = people or _dedupe(groups + _groups_by_name(q))
+        if len(q.split()) > 1:
+            cands = [c for c in cands if _covers(c["label"], q)]
     if not cands:
         return Resolution("none", [], q)
     return Resolution("one" if len(cands) == 1 else "many", cands, q)
@@ -561,7 +576,7 @@ def begin_policy_change(action: str, raw_target: str, chat_id: Any) -> PolicyRep
 
 def answer_choice(chat_id: Any, text: str) -> PolicyReply | None:
     """If a numbered list is pending for this chat and ``text`` is a number in range, go to
-    the confirmation; an out-of-range number re-asks; any other text drops the list (None)."""
+    the confirmation; anything else (out-of-range number included) drops the list (None)."""
     key = str(chat_id)
     m = re.fullmatch(r"\s*(\d{1,2})\s*[.!]?\s*", text or "")
     with _lock:  # lookup, range check and pop are one unit (a new list may replace ours)
@@ -574,9 +589,9 @@ def answer_choice(chat_id: Any, text: str) -> PolicyReply | None:
             del _choices[key]
             return None
         n = int(m.group(1))
-        if not 1 <= n <= len(cands):
-            return PolicyReply(f"Escolha um número de 1 a {len(cands)}.")
         del _choices[key]
+        if not 1 <= n <= len(cands):
+            return None  # out of range: list dropped, the message follows the normal flow
     return start_confirmation(action, cands[n - 1], chat_id)
 
 

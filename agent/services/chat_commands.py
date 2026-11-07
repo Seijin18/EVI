@@ -115,3 +115,130 @@ def try_chat_command(
     if cmd in ("/memoria", "/memory"):
         return _memoria_text()
     return None
+
+
+# --- Contact-policy commands (deterministic, no LLM) -------------------------------------
+# Anchored at the start of the message: a long sentence that merely contains "para de ler"
+# is not a command. The caller must only use this for the owner's own typed text.
+
+_PRE = r"^(?:por\s+favor[,\s]+)?"
+_PREP = r"(?:para|pra|pro)"
+_ART = r"(?:(?:o|a|os|as|do|da|dos|das|de)\s+)?"
+_PEOPLE = r"(?:(?:a\s+conversa|as\s+conversas|as\s+mensagens|a\s+mensagem)\s+(?:com|de|do|da)\s+|com\s+|de\s+)?"
+_POLICY_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(rf"{_PRE}para\s+de\s+ler\b\s*{_PEOPLE}{_ART}(?P<t>.*)$"), "ingest_off"),
+    (re.compile(rf"{_PRE}volta\s+a\s+ler\b\s*{_PEOPLE}{_ART}(?P<t>.*)$"), "ingest_on"),
+    (re.compile(rf"{_PRE}pode\s+enviar\s+(?:mensagem(?:ns)?\s+)?{_PREP}\s+(?:o\s+)?grupo\b\s*(?P<t>.*)$"), "group_send_on"),
+    (re.compile(rf"{_PRE}nao\s+envia\s+(?:mensagem(?:ns)?\s+)?{_PREP}\s+{_ART}(?P<t>.*)$"), "send_off"),
+    (re.compile(rf"{_PRE}pode\s+enviar\s+(?:mensagem(?:ns)?\s+)?{_PREP}\s+{_ART}(?P<t>.*)$"), "send_on"),
+    (re.compile(rf"{_PRE}libera\s+o\s+grupo\b\s*(?P<t>.*)$"), "group_on"),
+    (re.compile(rf"{_PRE}bloqueia\s+o\s+grupo\b\s*(?P<t>.*)$"), "group_off"),
+]
+# Unambiguous openings: an unresolved target gets "não achei". send_* phrases are common in
+# ordinary chat ("pode enviar para mim o resumo"), so an unresolved target falls through to the LLM.
+_STRICT = {"ingest_off", "ingest_on", "group_on", "group_off"}
+_TARGET_MAX_CHARS = 60
+_TARGET_MAX_WORDS = 6
+_SEND_MAX_WORDS = 3
+_NOT_A_TARGET = {
+    "mim", "me", "ele", "ela", "eles", "elas", "isso", "isto", "aquilo", "aquele", "aquela",
+    "esse", "essa", "este", "esta", "voce", "vc", "nos", "resumo", "lista", "mensagem",
+    "mensagens", "email", "e-mail", "arquivo", "relatorio", "documento", "ainda", "agora",
+    "tudo", "nada", "algo", "alguem", "ninguem",
+}
+ASK_WHO = "De quem?"
+_PRIVACY_MAX_CHARS = 3500
+
+
+def parse_policy_command(text: str) -> tuple[str, str] | None:
+    """(action, raw target) when ``text`` is a policy command, else None. The target may be
+    empty only for the strict openers ("para de ler")."""
+    from services.evolution_discovery import fold
+
+    folded = " ".join(fold(text or "").split())
+    folded = folded.rstrip(".!")
+    for pat, action in _POLICY_PATTERNS:
+        m = pat.match(folded)
+        if not m:
+            continue
+        target = m.group("t").strip()
+        words = target.split()
+        limit = _TARGET_MAX_WORDS if action in _STRICT else _SEND_MAX_WORDS
+        if len(target) > _TARGET_MAX_CHARS or len(words) > limit:
+            return None
+        if re.search(r"[,;?!]", target):
+            return None
+        if words and words[0] in _NOT_A_TARGET:
+            return None
+        if not words and action not in _STRICT:
+            return None
+        return action, target
+    return None
+
+
+def _privacy_text() -> str:
+    from services import contact_policy
+
+    rows = contact_policy.list_restricted()
+    legacy = not contact_policy._skip_groups()
+    contacts = [r for r in rows if r.get("kind") != "group"]
+    groups = [r for r in rows if r.get("kind") == "group" and (bool(r.get("ingest")) != legacy)]
+
+    def label(r: dict) -> str:
+        return contact_policy._display({"jid": r["jid"], "label": r.get("label") or "", "kind": r.get("kind")})
+
+    items: list[str] = []
+    if contacts:
+        items.append("Contatos com restrição:")
+        for r in contacts:
+            flags = []
+            if not r.get("ingest"):
+                flags.append("não leio")
+            if not r.get("send"):
+                flags.append("não envio")
+            items.append(f"- {label(r)}: {', '.join(flags)}")
+    if legacy:
+        items.append("Todos os grupos liberados (modo legado)." + (" Bloqueados:" if groups else ""))
+        items.extend(f"- {label(r)}" for r in groups)
+    elif groups:
+        items.append("Grupos liberados:")
+        items.extend(f"- {label(r)}" + ("" if r.get("send") else " (só leitura)") for r in groups)
+    if not items:
+        return "Nenhum contato com leitura ou envio bloqueado e nenhum grupo liberado."
+    out = ["Privacidade"]
+    size = len(out[0])
+    for i, line in enumerate(items):
+        if size + len(line) + 1 > _PRIVACY_MAX_CHARS:
+            rest = sum(1 for x in items[i:] if x.startswith("- "))
+            out.append(f"… e mais {rest}")
+            break
+        out.append(line)
+        size += len(line) + 1
+    return "\n".join(out)
+
+
+def try_policy_command(text: str, chat_id: object):
+    """Policy reply (``PolicyReply``: send as PLAIN text) or None to continue normally.
+
+    Order: a pending numbered list gets the first look at the text; then /privacidade; then the
+    command phrases. No LLM anywhere. Only call for the owner's own typed text (not forwarded)."""
+    from services import contact_policy
+
+    raw = (text or "").strip()
+    picked = contact_policy.answer_choice(chat_id, raw)
+    if picked is not None:
+        return picked
+    first = raw.lower().split()[:1]
+    if first and (first[0] == "/privacidade" or first[0].startswith("/privacidade@")):
+        return contact_policy.PolicyReply(_privacy_text())
+    parsed = parse_policy_command(raw)
+    if parsed is None:
+        return None
+    action, target = parsed
+    if not target:
+        return contact_policy.PolicyReply(ASK_WHO)
+    if action not in _STRICT:
+        group = action == "group_send_on"
+        if contact_policy.resolve_target(target, "group" if group else None).status == "none":
+            return None  # ordinary sentence, not a known contact: let the normal flow handle it
+    return contact_policy.begin_policy_change(action, target, chat_id)
