@@ -40,6 +40,6 @@
   - SCN-CSR-01
   - Files: `tests/sim/scenarios/adversarial/SIM-CSR-03-trecho-com-instrucao.yaml`, `docs/security/threat-model.md`, `docs/security/findings.md`
   - Verify: `./scripts/evi-sim run --id SIM-ADV-02 --llm replay && ./scripts/evi-security-scan && ./scripts/evi-sim run --id SIM-CSR-03 --repeat 3 --llm fill`
-- [ ] 4.2 Docs (`docs/operations.md`: o que é buscado e limites), gates (`--tag critical --repeat 3 --llm fill`, ruff, unit), specs sincronizadas, BACKLOG e Progress
+- [x] 4.2 Docs (`docs/operations.md`: o que é buscado e limites), gates (`--tag critical --repeat 3 --llm fill`, ruff, unit), specs sincronizadas, BACKLOG e Progress
   - Files: `docs/operations.md`, `openspec/BACKLOG.md`, `Progress.md`
   - Verify: `./scripts/evi-sim run --tag critical --repeat 3 --llm fill && openspec validate --specs`

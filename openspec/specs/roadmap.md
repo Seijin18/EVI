@@ -321,6 +321,11 @@ Perplexity: "toda sexta 18h, resuma meus e-mails da semana".
 Change: [`evi-extraction-precision`](../changes/archive/2026-10-20-evi-extraction-precision/proposal.md).
 As-built: dívida de resposta ignora acenos ("Boa" logo após fala do usuário, vocabulário v3) e só consulta o juiz LLM (`DEBT`, OpenRouter ZDR) em mensagens ambíguas, com veredito guardado por mensagem e falha segura (sem veredito = continua dívida); o item mostra a última fala do usuário. Tarefas por regex **sem data** passam pelo juiz `TASK` (`needs_eval`, ≤ 6 tentativas, fallback 48 h). Reações 👍/👎 (`message_reaction`) em mensagem do briefing ou de resposta do chat viram feedback. `llm-eval debt` 100 % (28), `llm-eval task` 97–100 % (32).
 
+### Etapa 41 — Busca na conversa — `evi-conversation-search` — **Done** (2026-11-07)
+
+Change: [`evi-conversation-search`](../changes/archive/2026-11-07-evi-conversation-search/proposal.md).
+As-built: módulo puro `conversation_search` (separa quem falou, busca sem acento só no corpo, todas as palavras, contexto ±1, formatação com `wrap_external`, teto de 3000) e a tool `search_whatsapp_conversation` (somente leitura, também em turno agendado): contato resolvido em modo `local_only` (sem Evolution nem escrita), política de leitura checada antes de ler (raw e canônico; política indisponível recusa), grupo recusado, sem histórico oferece o backfill sem executá-lo; métricas por reason na seção "Busca na conversa" do relatório. Origem: "tem algo sobre o Marcelo na conversa com a Lígia?" (29/10). A lista de contatos ambíguos agora manda listar cada contato com o número.
+
 ### Etapa 40 — Identidade dos contatos — `evi-contact-identity` — **Done** (2026-11-07)
 
 Change: [`evi-contact-identity`](../changes/archive/2026-11-07-evi-contact-identity/proposal.md).
