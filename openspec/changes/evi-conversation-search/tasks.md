@@ -13,11 +13,11 @@
 
 - [ ] 2.1 Tool `search_whatsapp_conversation(contact, term, days=30, limit=10)`: `resolve_contact_for_query` → `canonical_jid` → grupo recusado → `read_timeline_since` → busca/formato; sem histórico oferece backfill sem rodar; limites de `days`/`limit`; `record_tool_outcome` com `reason`
   - SCN-CSR-01, SCN-CSR-04, SCN-CSR-06, SCN-CSR-07
-  - Files: `agent/tools/contact_tool.py`, `tests/unit/test_contact_tool.py`
-  - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_contact_tool.py tests/unit/test_contact_lookup_fixes.py -q`
+  - Files: `agent/tools/contact_tool.py`, `agent/services/contact_filesystem.py`, `tests/unit/test_contact_tool.py`, `tests/unit/test_contact_lookup_fixes.py`
+  - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_contact_tool.py tests/unit/test_contact_lookup_fixes.py -q` (resolução com `local_only=True`: sem Evolution, sem escrita)
 - [ ] 2.2 Portão da política: `contact_policy.ingest_allowed(jid)` antes de abrir o arquivo; leitura desligada → explicação sem trecho (`reason=policy_blocked`); política indisponível → recusa
   - SCN-CSR-08
-  - Files: `agent/tools/contact_tool.py`, `agent/services/contact_policy.py`, `tests/unit/test_conversation_search_policy.py`
+  - Files: `agent/tools/contact_tool.py`, `agent/services/contact_filesystem.py`, `tests/unit/test_conversation_search_policy.py` (a tool chama `reading_blocked(jid)` antes de ler)
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_contact_tool.py tests/unit/test_conversation_search_policy.py -q`
 - [ ] 2.3 Registro em `get_all_tools()`, tool em `READ_ONLY_TOOLS` (fora de `SIDE_EFFECT_READ_TOOLS`) e linha de roteamento no prompt de `agent/graph.py` (busca de termo × perfil/resumo)
   - SCN-CSR-01

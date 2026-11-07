@@ -79,3 +79,25 @@ porta nova (Windmill 8000 e Evolution 8080 não são tocadas — a tool não cha
 - Mídia, áudio, anexos e o texto além do corte de 400 caracteres.
 - Consulta ao vivo à Evolution (`findMessages`) e backfill automático.
 - Alterar o formato da timeline (ex. campo `from_me` explícito) — o prefixo basta e é lido por 4 serviços.
+
+## Sincronização com o código (2026-11-07)
+
+Conferido depois de arquivar `evi-contact-policy` e `evi-contact-identity` (o texto acima que os trata como
+"ativo"/"inexistente" está superado):
+
+- **Política**: `contact_policy.ingest_allowed` existe e as leituras centrais (`read_timeline_since/tail`) já
+  devolvem `[]` para leitura bloqueada. Como `[]` também significa "sem histórico", a tool **chama
+  `contact_filesystem.reading_blocked(jid)` ANTES de qualquer leitura** para responder `policy_blocked` (com
+  a explicação "para voltar, diga `volta a ler <nome>`") em vez de um falso "não há histórico". Política
+  indisponível: `reading_blocked` já falha fechado.
+- **Resolução só local**: `resolve_contact_for_query`/`search_contacts` hoje podem ir à Evolution e gravar
+  (`ensure_contact`) quando não acham o nome. A tool usa um modo **`local_only=True`** (novo parâmetro): só a
+  busca em SQL/filesystem, sem Evolution e sem escrever; nome desconhecido → "não encontrei". Vale também no
+  turno agendado. Número digitado que não é de nenhum contato conhecido → "não encontrei" (sem criar contato).
+- **Leitura**: `read_timeline_since` tem `limit=100` por padrão; a tool passa `limit` alto (`1_000_000`, como
+  `contact_names`) para que "mostrando N de M" seja verdade. Aplica-se `narrow_matches` (pessoa antes de grupo).
+- **Linhas de participante de grupo** (`[grupo] …`, gravadas na timeline direta) são **ignoradas** por
+  `split_speaker` e pela busca (mesma regra de `message_timeline` e `contact_names`).
+- Sem `DATABASE_URL`, `canonical_jid` é no-op: os testes unitários mockam o ambiente.
+- Sem seed de timeline local no sim: `SIM-CSR-01` grava a conversa por passos de WhatsApp (webhook) com o
+  relógio ajustado, e o cenário de política reutiliza o fluxo `para de ler` de `SIM-POL-01`.
