@@ -217,6 +217,28 @@ def _verdict(jid: str, field: str, ctx: str) -> bool:
     return _default_ingest(kind) if field == "ingest" else _default_send(kind)
 
 
+def read_state(jid: str) -> str:
+    """``allowed`` | ``blocked`` | ``unavailable`` for reading this contact.
+
+    Same rows and defaults as ``ingest_allowed`` (fail closed), but a DB failure with no
+    known row is ``unavailable`` instead of being indistinguishable from a user's block."""
+    try:
+        j = _canon(jid)
+        if _is_control(j) or _is_control(jid):
+            return "allowed"
+        kind = _kind(j)
+        rows = [r for r in (_row(k) for k in dict.fromkeys((j, jid))) if r is not None]
+    except Exception as exc:  # noqa: BLE001
+        soft_fail("contact_policy.read_state", exc)
+        try:
+            return "allowed" if _is_control(jid) else "unavailable"
+        except Exception:  # noqa: BLE001
+            return "unavailable"
+    if rows:
+        return "allowed" if all(bool(r["ingest"]) for r in rows) else "blocked"
+    return "allowed" if _default_ingest(kind) else "blocked"
+
+
 def ingest_allowed(jid: str) -> bool:
     return _verdict(jid, "ingest", "ingest_allowed")
 

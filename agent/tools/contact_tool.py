@@ -10,7 +10,9 @@ from services.contact_filesystem import (
     ensure_contact,
     is_direct_jid,
     memory_enabled,
+    read_timeline_since,
     read_timeline_tail,
+    reading_blocked,
     narrow_matches,
     resolve_contact_for_query,
     search_contacts,
@@ -265,6 +267,115 @@ def set_whatsapp_contact_name(
     if alias_list:
         alias_bit = f"\nAliases: {', '.join(alias_list)}"
     return f"Contato salvo no banco: {title}\nJID: {jid}{alias_bit}"
+
+
+def _search_outcome(reason: str) -> None:
+    """Telemetry without the term or the contact: ``reason`` is a closed set, ``ok`` is False
+    only for a refused term (every other reason is a normal outcome, detail in ``reason``)."""
+    try:
+        from services import turn_log
+
+        turn_log.record_tool_outcome("search_whatsapp_conversation", reason != "bad_term", reason)
+    except Exception as exc:  # noqa: BLE001
+        from services.soft_fail import soft_fail
+
+        soft_fail("contact_tool.search_whatsapp_conversation.outcome", exc)
+
+
+def _wrap_label(label: str) -> str:
+    return wrap_external(label, "whatsapp", 80)
+
+
+def _reading_state(*jids: str) -> str:
+    """``blocked`` > ``unavailable`` > ``allowed`` over the raw and the canonical JID."""
+    from services import contact_policy
+
+    states = []
+    for j in dict.fromkeys(jids):
+        try:
+            st = contact_policy.read_state(j)
+            if st == "allowed" and reading_blocked(j):
+                st = "blocked"
+        except Exception as exc:  # noqa: BLE001
+            from services.soft_fail import soft_fail
+
+            soft_fail("contact_tool.search_whatsapp_conversation.policy", exc)
+            st = "unavailable"
+        states.append(st)
+    if "blocked" in states:
+        return "blocked"
+    return "unavailable" if "unavailable" in states else "allowed"
+
+
+@tool
+def search_whatsapp_conversation(contact: str, term: str, days: int = 30, limit: int = 10) -> str:
+    """
+    Search a word or subject INSIDE the stored WhatsApp conversation with one person
+    (direct chats only, local history, read-only). Use it for "did X mention Y?" / "what did
+    we say about Z with X?". For a profile or summary of the contact use get_whatsapp_contact_info.
+    Pass the contact by name or phone — never ask the user for a JID. days: 1-365 (default 30);
+    limit: 1-20 results (default 10).
+    """
+    from services import conversation_search as cs
+    from services.contact_identity import canonical_jid
+    from services.phone_identity import jid_kind
+
+    query = (contact or "").strip()
+    term = (term or "")[:100]
+    found, err = resolve_contact_for_query(query, local_only=True)
+    if not found:
+        if err.startswith("Vários"):
+            _search_outcome("ambiguous")
+            people = narrow_matches(search_contacts(query, limit=5, local_only=True), query)
+            lines = [f"Vários contatos correspondem a {wrap_external(query, 'whatsapp', 60)}:"]
+            lines += [f"• {_wrap_label(c.get('label') or '?')}" for c in people]
+            lines.append("Diga de qual deles.")
+            return "\n".join(lines)
+        _search_outcome("not_found")
+        return (
+            f"Não encontrei o contato {wrap_external(query, 'whatsapp', 60)} "
+            "(busco só entre contatos já conhecidos)."
+        )
+    raw_jid, label = found
+    jid = canonical_jid(raw_jid)
+    name = _wrap_label(label or query)
+    if jid_kind(jid) not in ("person", "lid") or jid_kind(raw_jid) not in ("person", "lid"):
+        _search_outcome("group")
+        return "A busca é só em conversas diretas; grupos e outros chats não são pesquisados."
+
+    # Policy gate BEFORE any read: [] from the readers would look like "no history".
+    state = _reading_state(raw_jid, jid)
+    if state == "unavailable":
+        _search_outcome("policy_blocked")
+        return (
+            "Não consegui verificar agora se posso ler essa conversa; por segurança não busquei. "
+            "Tente de novo em instantes."
+        )
+    if state == "blocked":
+        _search_outcome("policy_blocked")
+        return (
+            f"Você pediu para eu parar de ler a conversa com {name}; não busco nada nela. "
+            f"Para voltar, diga «volta a ler» e o nome do contato {name}."
+        )
+
+    days_n = cs._clamp(days, cs.DAYS_MIN, cs.DAYS_MAX, 30)
+    bad = cs.search_entries([], term, days=days_n, limit=limit).error
+    if bad:
+        _search_outcome("bad_term")
+        return bad
+
+    # Wide read: search_entries applies ``days`` to the hits but keeps ±1 message of context.
+    entries = read_timeline_since(jid, days=cs.DAYS_MAX, limit=1_000_000)
+    if not entries:
+        _search_outcome("no_history")
+        return (
+            f"Não há histórico local da conversa com {name}. "
+            f"Quer que eu busque na Evolution? Diga «aprenda sobre» e o nome {name}."
+        )
+    result = cs.search_entries(entries, term, days=days_n, limit=limit)
+    _search_outcome("hit" if result.hits else "no_match")
+    header = f"Conversa com {name}\n"
+    return header + cs.format_result(result, max_chars=cs.MAX_REPLY_CHARS - len(header))
 
 
 def _db_available() -> bool:

@@ -92,3 +92,63 @@ def test_button_taps_are_not_rephrase_signals():
     ).get("rephrase")
 
 
+
+
+# ---- local_only: SQL/filesystem only, never Evolution, never writes ----
+
+def _boom(*_a, **_k):
+    raise AssertionError("local_only must not reach Evolution nor write")
+
+
+def _forbid_evolution_and_writes(monkeypatch):
+    from services import evolution_discovery as ed
+
+    monkeypatch.setattr(ed, "fetch_evolution_contacts", _boom)
+    monkeypatch.setattr(ed, "search_evolution_contacts", _boom)
+    monkeypatch.setattr(cf, "ensure_contact", _boom)
+    monkeypatch.setattr(cf, "_evolution_fallback", _boom)
+    monkeypatch.setattr("services.contact_registry.search_db_contacts", lambda *a, **k: [])
+
+
+def test_local_only_search_never_touches_evolution_or_writes(monkeypatch, tmp_path):
+    monkeypatch.setenv("EVI_CONTACT_MEMORY_DIR", str(tmp_path))
+    _forbid_evolution_and_writes(monkeypatch)
+    monkeypatch.setattr("db.init_db", lambda *a, **k: None)
+    monkeypatch.setattr("db.list_whatsapp_contact_sources", lambda **k: [])
+    monkeypatch.setattr("services.contact_registry.db_contacts_map", lambda: {})
+    assert cf.search_contacts("Desconhecido", local_only=True) == []
+    found, err = cf.resolve_contact_for_query("Desconhecido", local_only=True)
+    assert found is None and "Desconhecido" in err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_local_only_typed_unknown_number_is_not_found(monkeypatch, tmp_path):
+    monkeypatch.setenv("EVI_CONTACT_MEMORY_DIR", str(tmp_path))
+    _forbid_evolution_and_writes(monkeypatch)
+    monkeypatch.setattr(cf, "collect_known_contacts", lambda **k: [])
+    found, err = cf.resolve_contact_for_query("+55 11 91234-5678", local_only=True)
+    assert found is None and err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_local_only_resolves_known_contact_and_ambiguity(monkeypatch):
+    _forbid_evolution_and_writes(monkeypatch)
+    known = [
+        {"jid": "5511900000001@s.whatsapp.net", "label": "Ligia Matsuda"},
+        {"jid": "5511900000002@s.whatsapp.net", "label": "Felipe A"},
+        {"jid": "5511900000003@s.whatsapp.net", "label": "Felipe B"},
+    ]
+    monkeypatch.setattr(cf, "collect_known_contacts", lambda **k: known)
+    found, err = cf.resolve_contact_for_query("Lígia", local_only=True)
+    assert err == "" and found[0] == "5511900000001@s.whatsapp.net"
+    found, err = cf.resolve_contact_for_query("Felipe", local_only=True)
+    assert found is None and "Vários contatos" in err
+
+
+def test_default_mode_still_asks_collect_without_local_only(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cf, "collect_known_contacts", lambda **k: calls.append(k) or [])
+    monkeypatch.setattr("services.contact_registry.search_db_contacts", lambda *a, **k: [])
+    monkeypatch.setattr(cf, "_evolution_fallback", lambda q, n: [])
+    cf.search_contacts("Qualquer")
+    assert calls == [{}]

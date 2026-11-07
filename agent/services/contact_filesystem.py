@@ -385,8 +385,10 @@ def _jid_matches_digits(jid: str, query_digits: str) -> bool:
     return query_digits in jid_digits or jid_digits.endswith(query_digits)
 
 
-def collect_known_contacts() -> list[dict[str, Any]]:
-    """Merge DB, filesystem, Postgres commitments and Evolution contacts."""
+def collect_known_contacts(*, local_only: bool = False) -> list[dict[str, Any]]:
+    """Merge DB, filesystem, Postgres commitments and Evolution contacts.
+
+    ``local_only`` skips the Evolution fetch (and its label write-back): read-only."""
     by_jid: dict[str, dict[str, Any]] = {}
 
     try:
@@ -413,7 +415,7 @@ def collect_known_contacts() -> list[dict[str, Any]]:
             jid, label = _parse_profile(profile)
             timeline = path / "timeline.jsonl"
             entries = 0
-            if timeline.is_file():
+            if timeline.is_file() and not local_only:
                 entries = sum(1 for ln in timeline.read_text(encoding="utf-8").splitlines() if ln.strip())
             existing = by_jid.get(jid)
             if existing:
@@ -460,6 +462,8 @@ def collect_known_contacts() -> list[dict[str, Any]]:
         soft_fail("contact_filesystem.collect_known_contacts.commitment_sources", exc)
 
     try:
+        if local_only:
+            return sorted(by_jid.values(), key=lambda c: (c.get("label") or c["jid"]).casefold())
         from db import bulk_touch_whatsapp_labels, init_db
         from services.contact_registry import db_contacts_map, merge_db_fields
         from services.evolution_discovery import fetch_evolution_contacts
@@ -510,12 +514,17 @@ def narrow_matches(matches: list[dict[str, Any]], q: str) -> list[dict[str, Any]
     return matches
 
 
-def resolve_contact_for_query(query: str) -> tuple[tuple[str, str], str] | tuple[None, str]:
-    """Resolve (jid, label) from name, phone or known contact. Never requires raw JID from user."""
+def resolve_contact_for_query(
+    query: str, *, local_only: bool = False
+) -> tuple[tuple[str, str], str] | tuple[None, str]:
+    """Resolve (jid, label) from name, phone or known contact. Never requires raw JID from user.
+
+    ``local_only``: SQL/filesystem only — no Evolution, no ``ensure_contact``, and a typed
+    number that belongs to no known contact is "not found" (nothing is created)."""
     q = (query or "").strip()
     if not q:
         return None, "Informe o nome ou telefone do contato."
-    matches = search_contacts(q, limit=5)
+    matches = search_contacts(q, limit=5, local_only=local_only)
     matches = narrow_matches(matches, q)
     if len(matches) > 1:
         names = ", ".join(c.get("label") or "?" for c in matches)
@@ -523,6 +532,8 @@ def resolve_contact_for_query(query: str) -> tuple[tuple[str, str], str] | tuple
     if len(matches) == 1:
         c = matches[0]
         return (c["jid"], c.get("label") or q), ""
+    if local_only:
+        return None, f"Nenhum contato conhecido para «{q}»."
     try:
         from services.evolution_discovery import search_evolution_contacts
 
@@ -544,7 +555,7 @@ def resolve_contact_for_query(query: str) -> tuple[tuple[str, str], str] | tuple
 
 
 def search_contacts(
-    query: str, *, limit: int = 5, kinds: list[str] | None = None
+    query: str, *, limit: int = 5, kinds: list[str] | None = None, local_only: bool = False
 ) -> list[dict[str, Any]]:
     """Find contacts by display name, alias, WhatsApp profile name or phone.
 
@@ -553,7 +564,9 @@ def search_contacts(
     number with a hit) that is the answer. Otherwise the old scan of
     ``collect_known_contacts`` (filesystem directories, commitment sources, Evolution) also
     runs and is merged in (dedupe by JID, whole-name match first), so an exact "Ana" that
-    only lives outside the DB is not hidden by "Ana Paula" in the DB."""
+    only lives outside the DB is not hidden by "Ana Paula" in the DB.
+
+    ``local_only``: never reaches Evolution (no fetch, no label write-back, no fallback)."""
     q = (query or "").strip()
     if not q:
         return []
@@ -570,7 +583,7 @@ def search_contacts(
     except Exception as exc:
         from services.soft_fail import soft_fail
         soft_fail("contact_filesystem.search_contacts", exc)
-    scan = _scan_known_contacts(q, limit)
+    scan = _scan_known_contacts(q, limit, local_only=local_only)
     if kinds:
         from services.phone_identity import jid_kind
 
@@ -585,13 +598,13 @@ def search_contacts(
         except Exception:
             pass
         return merged[:limit]
-    if scan or kinds:
+    if scan or kinds or local_only:
         return scan
     return _evolution_fallback(q, limit)
 
 
-def _scan_known_contacts(q: str, limit: int) -> list[dict[str, Any]]:
-    contacts = collect_known_contacts()
+def _scan_known_contacts(q: str, limit: int, *, local_only: bool = False) -> list[dict[str, Any]]:
+    contacts = collect_known_contacts(local_only=True) if local_only else collect_known_contacts()
     digits = _digits_only(q)
     jid_guess = phone_to_jid(q) if digits else ""
 

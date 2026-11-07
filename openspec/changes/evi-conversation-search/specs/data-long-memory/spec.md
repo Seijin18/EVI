@@ -26,12 +26,12 @@ The agent SHALL expose a read-only tool `search_whatsapp_conversation(contact, t
 #### Scenario: SCN-CSR-05
 - **GIVEN** 40 messages in a contact's timeline match the term
 - **WHEN** the term is searched with the default limit
-- **THEN** the ten most recent matches are shown, the reply has at most 3000 characters, no delimiter is cut, and it ends with "mostrando 10 de 40"
+- **THEN** the most recent matches that fit are shown (at most ten), the reply has at most 3000 characters in total, no delimiter is cut, and it ends with "mostrando N de 40" where N is the number actually shown
 
 #### Scenario: SCN-CSR-06
 - **GIVEN** a known contact with no local timeline file
 - **WHEN** a term is searched in their conversation
-- **THEN** the reply says there is no local history and offers to fetch the last 7 days, and no backfill nor Evolution request happens
+- **THEN** the reply says there is no local history and offers to fetch it from WhatsApp if the user asks, and no backfill nor Evolution request happens
 
 #### Scenario: SCN-CSR-07
 - **GIVEN** the contact resolves only to a group JID

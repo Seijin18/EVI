@@ -195,16 +195,16 @@ def format_result(result: SearchResult, *, tz=None, max_chars: int = MAX_REPLY_C
     """Texto para o LLM: cabeçalho, acertos com contexto e rodapé "mostrando N de M"."""
     if result.error:
         return result.error
-    term = result.term.replace("«", "").replace("»", "")
+    term = wrap_external(result.term[:100], "whatsapp", 100)
     if not result.hits:
         return (
-            f"Nada encontrado para «{term}» nos últimos {result.days} dias "
+            f"Nada encontrado para {term} nos últimos {result.days} dias "
             f"entre {result.scanned} mensagens (busco no texto guardado; "
             "mensagens longas estão cortadas)."
         )
     zone = _local_tz(tz)
     header = (
-        f"{result.total_matches} resultado(s) para «{term}» "
+        f"{result.total_matches} resultado(s) para {term} "
         f"(últimos {result.days} dias, {result.scanned} mensagens lidas)"
     )
     blocks: list[str] = []
