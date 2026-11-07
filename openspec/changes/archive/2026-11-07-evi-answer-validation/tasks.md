@@ -46,10 +46,10 @@
 
 ## 4. Segurança e fechamento
 
-- [ ] 4.1 Revisão leve de segurança (nova saída de tool → LLM, dados do usuário): `docs/security/threat-model.md`, `./scripts/evi-security-scan --ci`, `docs/security/findings.md`
+- [x] 4.1 Revisão leve de segurança (nova saída de tool → LLM, dados do usuário): `docs/security/threat-model.md`, `./scripts/evi-security-scan --ci`, `docs/security/findings.md`
   - Files: `docs/security/threat-model.md`, `docs/security/findings.md`
   - Verify: `./scripts/evi-security-scan --ci`
 
-- [ ] 4.2 Deploy (recriar `agent-api`), gates e BACKLOG/Progress/roadmap; registrar no BACKLOG a janela de validação e a decisão de ligar o `rewrite`
+- [x] 4.2 Deploy (recriar `agent-api`), gates e BACKLOG/Progress/roadmap; registrar no BACKLOG a janela de validação e a decisão de ligar o `rewrite`
   - Files: `openspec/BACKLOG.md`, `Progress.md`, `openspec/specs/roadmap.md`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit -q`, `./scripts/evi-test smoke`, `openspec validate --specs`, `ruff check agent/ --select E,W,F --ignore E501`

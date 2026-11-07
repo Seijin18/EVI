@@ -321,6 +321,11 @@ Perplexity: "toda sexta 18h, resuma meus e-mails da semana".
 Change: [`evi-extraction-precision`](../changes/archive/2026-10-20-evi-extraction-precision/proposal.md).
 As-built: dívida de resposta ignora acenos ("Boa" logo após fala do usuário, vocabulário v3) e só consulta o juiz LLM (`DEBT`, OpenRouter ZDR) em mensagens ambíguas, com veredito guardado por mensagem e falha segura (sem veredito = continua dívida); o item mostra a última fala do usuário. Tarefas por regex **sem data** passam pelo juiz `TASK` (`needs_eval`, ≤ 6 tentativas, fallback 48 h). Reações 👍/👎 (`message_reaction`) em mensagem do briefing ou de resposta do chat viram feedback. `llm-eval debt` 100 % (28), `llm-eval task` 97–100 % (32).
 
+### Etapa 43 — Validação das respostas — `evi-answer-validation` — **Done** (2026-11-07)
+
+Change: [`evi-answer-validation`](../changes/archive/2026-11-07-evi-answer-validation/proposal.md).
+As-built: `answer_validation` (impressão digital das saídas das tools só em memória; `action_without_tool` quando nenhuma escrita deu certo — escrita recusada ou só enfileirada não conta —, `unsourced_date`/`unsourced_number`; só o tipo vai para `turn_log.validation`); modo `EVI_ANSWER_VALIDATION=shadow` (padrão), `rewrite` desligado (só reescreve verbo em 1ª pessoa quando nenhuma escrita deu certo, com a prévia de exclusão sempre anexada); juiz amostral `answer_judge` de outra família, **opt-in** (`EVI_ANSWER_JUDGE_RATE`, provedor forçado a OpenRouter com zdr/deny, só abaixo de 50 % do teto diário, em thread fora do caminho da resposta, trechos truncados e com segredos redigidos, só notas inteiras em `turn_log.judge`); Wilson 95 % e `--min-lower-bound` em debt/task/promise; `llm-eval label-sheet`/`kappa`; `llm-eval answer` (26 casos, 26/26, IC95 87–100 %); seção "Validação das respostas" no relatório semanal. Pendências do usuário: ligar o juiz; auditar o shadow por ≥ 14 dias antes de considerar o `rewrite`.
+
 ### Etapa 42 — Backup e restauração — `evi-backup-restore` — **Done** (2026-11-07)
 
 Change: [`evi-backup-restore`](../changes/archive/2026-11-07-evi-backup-restore/proposal.md).
