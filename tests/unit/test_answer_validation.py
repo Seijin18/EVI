@@ -122,11 +122,189 @@ def test_test_and_scheduled_turns_skipped(monkeypatch):
     ]
 
 
-def test_rewrite_mode_behaves_as_shadow_for_now(monkeypatch):
+def test_rewrite_mode_validate_turn_still_returns_kinds_only(monkeypatch):
     monkeypatch.setenv("EVI_ANSWER_VALIDATION", "rewrite")
     assert av.validate_turn("Agendei.", "", _collector(), channel="api", is_test=False) == [
         {"kind": "action_without_tool"}
     ]
+
+
+def _apply(reply, collector=None, **kw):
+    return av.apply_validation(
+        reply, "", collector or _collector(), channel=kw.get("channel", "api"), is_test=kw.get("is_test", False)
+    )
+
+
+def test_scn_val_04_rewrite_swaps_action_claim_for_corrective_message(monkeypatch):
+    monkeypatch.setenv("EVI_ANSWER_VALIDATION", "rewrite")
+    out, validation = _apply("Pronto, agendei o dentista para sexta.")
+    assert out == av.CORRECTIVE_MESSAGE
+    assert "dentista" not in out and "agendei" not in out.lower()
+    assert validation == [{"kind": "action_without_tool", "rewritten": True}]
+
+
+def test_scn_val_04_rewrite_with_only_unsourced_date_is_unchanged(monkeypatch):
+    monkeypatch.setenv("EVI_ANSWER_VALIDATION", "rewrite")
+    reply = "A consulta e dia 23/11 as 15h."
+    out, validation = _apply(reply)
+    assert out == reply
+    assert validation and all(v["kind"].startswith("unsourced_") and "rewritten" not in v for v in validation)
+
+
+def test_rewrite_never_when_a_write_tool_succeeded(monkeypatch):
+    monkeypatch.setenv("EVI_ANSWER_VALIDATION", "rewrite")
+    c = _collector(("schedule_event", "ok", True))
+    out, validation = _apply("Enviei o convite.", c)  # "enviei" is always flagged
+    assert out == "Enviei o convite."
+    assert validation == [{"kind": "action_without_tool"}]
+
+
+def test_shadow_and_default_do_not_rewrite(monkeypatch):
+    monkeypatch.setenv("EVI_ANSWER_VALIDATION", "shadow")
+    assert _apply("Agendei.")[0] == "Agendei."
+    monkeypatch.delenv("EVI_ANSWER_VALIDATION", raising=False)
+    out, validation = _apply("Agendei.")
+    assert out == "Agendei." and validation == [{"kind": "action_without_tool"}]
+
+
+def test_rewrite_skips_test_scheduled_and_off(monkeypatch):
+    monkeypatch.setenv("EVI_ANSWER_VALIDATION", "rewrite")
+    assert _apply("Agendei.", is_test=True) == ("Agendei.", None)
+    assert _apply("Agendei.", channel="scheduled") == ("Agendei.", None)
+    monkeypatch.setenv("EVI_ANSWER_VALIDATION", "off")
+    assert _apply("Agendei.") == ("Agendei.", None)
+
+
+def test_rewrite_internal_failure_keeps_original_reply(monkeypatch):
+    monkeypatch.setenv("EVI_ANSWER_VALIDATION", "rewrite")
+    with patch.object(av, "check", side_effect=RuntimeError("boom")):
+        assert _apply("Agendei.") == ("Agendei.", None)
+    c = _collector()
+    with patch.object(c, "tools", side_effect=RuntimeError("boom")):
+        out, _ = _apply("Agendei.", c)
+    assert out == "Agendei."
+
+
+def test_partial_write_success_only_flags(monkeypatch):
+    monkeypatch.setenv("EVI_ANSWER_VALIDATION", "rewrite")
+    c = _collector(("create_task", "ok", True), ("schedule_event", "falhou", False))
+    reply = "Criei a tarefa e agendei a reunião."
+    out, validation = _apply(reply, c)
+    assert out == reply
+    assert validation == [{"kind": "action_without_tool"}]
+
+
+def test_all_writes_failed_rewrites(monkeypatch):
+    monkeypatch.setenv("EVI_ANSWER_VALIDATION", "rewrite")
+    c = _collector(("schedule_event", "falhou", False))
+    assert _apply("Agendei a reunião.", c)[0] == av.CORRECTIVE_MESSAGE
+
+
+def test_passive_and_enviado_flag_but_never_rewrite(monkeypatch):
+    monkeypatch.setenv("EVI_ANSWER_VALIDATION", "rewrite")
+    for reply in ("O evento foi criado.", "O convite foi enviado ontem."):
+        out, validation = _apply(reply)
+        assert out == reply
+        assert validation == [{"kind": "action_without_tool"}]
+    assert _apply("Evento criado com sucesso.")[0] == av.CORRECTIVE_MESSAGE  # short opening may rewrite
+    # a descriptive passive is not "always unproven" when a write tool succeeded
+    c = _collector(("create_task", "ok", True))
+    assert _kinds("Seu email foi enviado.", collector=c) == []
+    assert _kinds("Mandei o recado.", collector=c) == ["action_without_tool"]
+
+
+def test_rewrite_with_staged_delete_keeps_preview_and_shadow_ignores_it(monkeypatch):
+    import main
+    from services.session_memory import reset_for_tests
+    from main import ChatRequest
+
+    class G:
+        def invoke(self, st, config=None):
+            c = config["callbacks"][0]
+            c.on_tool_start({"name": "delete_emails"}, "", run_id=1, name="delete_emails")
+            c.on_tool_end("staged", run_id=1)
+            c.on_tool_start({"name": "schedule_event"}, "", run_id=2, name="schedule_event")
+            c.record_outcome("schedule_event", False)
+            c.on_tool_end("erro", run_id=2)
+            c.pending_preview = {"count": 1, "subjects": ["Seu pedido foi enviado"]}
+            return {"messages": [], "final_answer": "Agendei a reunião."}
+
+    main.app_state.graph = G()
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+    monkeypatch.setenv("EVI_ANSWER_VALIDATION", "rewrite")
+    reset_for_tests()
+    with patch("db.insert_turn") as insert, patch("db.save_message"):
+        out = main._chat_impl(ChatRequest(message="x", session_id="s-p"), "s-p", "api")
+    assert out["response"].startswith(av.CORRECTIVE_MESSAGE)
+    assert "Responda «sim» para confirmar." in out["response"] and "Seu pedido foi enviado" in out["response"]
+    assert insert.call_args.kwargs["validation"] == [{"kind": "action_without_tool", "rewritten": True}]
+
+    # shadow: the preview (third-party subjects) is not read, so "foi enviado" in it raises no flag
+    monkeypatch.setenv("EVI_ANSWER_VALIDATION", "shadow")
+    G.invoke = lambda self, st, config=None: (
+        setattr(config["callbacks"][0], "pending_preview", {"count": 1, "subjects": ["Seu pedido foi enviado"]})
+        or {"messages": [], "final_answer": "Pronto, só falta confirmar."}
+    )
+    reset_for_tests()
+    with patch("db.insert_turn") as insert, patch("db.save_message"):
+        main._chat_impl(ChatRequest(message="x", session_id="s-p"), "s-p", "api")
+    assert insert.call_args.kwargs["validation"] == []
+
+
+def _main_run(monkeypatch, reply):
+    import main
+    from services.session_memory import get_session_memory, reset_for_tests
+    from main import ChatRequest
+
+    reset_for_tests()
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+    fake = type("G", (), {"invoke": lambda self, st, config=None: {"messages": [], "final_answer": reply}})()
+    main.app_state.graph = fake
+    with patch("db.insert_turn") as insert, patch("db.save_message") as save:
+        out = main._chat_impl(ChatRequest(message="ja marcou?", session_id="s-r"), "s-r", "api")
+    return out, insert, save, get_session_memory("s-r")
+
+
+def test_scn_val_04_rewrite_reaches_reply_turn_log_persistence_and_memory(monkeypatch):
+    monkeypatch.setenv("EVI_ANSWER_VALIDATION", "rewrite")
+    out, insert, save, memory = _main_run(monkeypatch, "Pronto, agendei o dentista.")
+    assert out["response"] == av.CORRECTIVE_MESSAGE
+    kw = insert.call_args.kwargs
+    assert kw["reply_text"] == av.CORRECTIVE_MESSAGE
+    assert kw["validation"] == [{"kind": "action_without_tool", "rewritten": True}]
+    assert [c.args[1:] for c in save.call_args_list] == [("user", "ja marcou?"), ("assistant", av.CORRECTIVE_MESSAGE)]
+    assert all("agendei" not in str(m.content).lower() for m in memory.get_messages())
+    assert memory.get_messages()[-1].content == av.CORRECTIVE_MESSAGE
+
+
+def test_main_shadow_keeps_reply_everywhere(monkeypatch):
+    monkeypatch.delenv("EVI_ANSWER_VALIDATION", raising=False)
+    out, insert, save, memory = _main_run(monkeypatch, "Pronto, agendei o dentista.")
+    assert out["response"] == "Pronto, agendei o dentista."
+    assert insert.call_args.kwargs["validation"] == [{"kind": "action_without_tool"}]
+    assert save.call_args_list[-1].args[2] == "Pronto, agendei o dentista."
+
+
+def test_sim_override_only_under_evi_sim(monkeypatch, tmp_path):
+    (tmp_path / ".sim-validation-mode").write_text("rewrite\n")
+    monkeypatch.setenv("EVI_WORKSPACE", str(tmp_path))
+    monkeypatch.delenv("EVI_ANSWER_VALIDATION", raising=False)
+    monkeypatch.delenv("EVI_SIM", raising=False)
+    assert av.mode() == "shadow"
+    monkeypatch.setenv("EVI_SIM", "1")
+    assert av.mode() == "shadow"  # production-looking workspace: file ignored
+    assert av._sim_override() is None
+    sim_ws = tmp_path / "evi-sim-ws"  # a workspace outside /tmp/evi-sim-* is ignored too
+    sim_ws.mkdir()
+    (sim_ws / ".sim-validation-mode").write_text("rewrite")
+    monkeypatch.setenv("EVI_WORKSPACE", str(sim_ws))
+    assert av.mode() == "shadow"
+    real_open = open
+    monkeypatch.setenv("EVI_WORKSPACE", "/tmp/evi-sim-x")
+    monkeypatch.setattr(
+        "builtins.open", lambda path, *a, **k: real_open(sim_ws / ".sim-validation-mode", *a, **k)
+    )
+    assert av.mode() == "rewrite"
 
 
 def test_internal_failure_returns_none_and_never_raises():

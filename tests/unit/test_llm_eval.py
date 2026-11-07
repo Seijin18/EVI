@@ -592,3 +592,64 @@ def test_task_main_flags_and_cli_dispatch(monkeypatch):
     monkeypatch.setattr(tk, "main", lambda argv, cwd=None: seen.append(argv) or 0)
     assert cli.run_llm_eval(["task", "--cases", "synthetic"], ".") is True
     assert seen == [["task", "--cases", "synthetic"]]
+
+
+# ---------------------------------------------------------------- Wilson interval / lower-bound gate
+
+from testing.llm_eval import stats as st  # noqa: E402
+
+
+def test_wilson_known_values():
+    lo, hi = st.wilson_interval(23, 25)  # hand-computed: centre .8639, half .1137
+    assert lo == pytest.approx(0.7502, abs=2e-3) and hi == pytest.approx(0.9776, abs=2e-3)
+    lo, hi = st.wilson_interval(0, 10)
+    assert lo == 0.0 and hi == pytest.approx(0.2775, abs=2e-3)
+    lo, hi = st.wilson_interval(10, 10)
+    assert hi == 1.0 and lo == pytest.approx(0.7225, abs=2e-3)
+    lo, hi = st.wilson_interval(5, 10)
+    assert lo == pytest.approx(0.2366, abs=2e-3) and hi == pytest.approx(0.7634, abs=2e-3)
+    assert lo + hi == pytest.approx(1.0)  # symmetric around 1/2
+    assert st.wilson_interval(0, 0) == (0.0, 1.0)
+
+
+def test_format_ci_and_small_n_warning():
+    assert st.format_ci(23, 25) == "23/25 = 92 % [IC95 75–98 %]"
+    assert st.small_n_warning(29) and st.small_n_warning(30) is None
+
+
+def test_gate_failures_lower_bound_only_when_enabled():
+    assert st.gate_failures(23, 25, 0.92, 0.85, None) == []
+    assert st.gate_failures(23, 25, 0.92, 0.85, 0.74) == []
+    assert st.gate_failures(23, 25, 0.92, 0.85, 0.80)  # accuracy passes, bound fails
+
+
+def test_debt_report_has_interval_and_lower_bound_gate(monkeypatch):
+    _debt_oracle(monkeypatch, correct=True)
+    out: list[str] = []
+    assert dv.run("synthetic", "openrouter", ["m"], out=out.append) == 0
+    assert "IC95" in out[0] and any("n pequeno" in line for line in out)
+    out = []
+    assert dv.run("synthetic", "openrouter", ["m"], min_lower_bound=0.99, out=out.append) == 1
+    assert any("lower bound" in line for line in out)
+    assert dv.main(["debt", "--model", "m", "--min-lower-bound", "0.99"]) == 1
+    assert dv.main(["debt", "--model", "m"]) == 0
+
+
+def test_task_report_has_interval_and_lower_bound_gate(monkeypatch):
+    _task_oracle(monkeypatch, correct=True)
+    out: list[str] = []
+    assert tk.run("synthetic", "openrouter", ["m"], out=out.append) == 0
+    assert "IC95" in out[0]
+    assert tk.run("synthetic", "openrouter", ["m"], min_lower_bound=0.99, out=lambda _s: None) == 1
+    assert tk.main(["task", "--model", "m", "--min-lower-bound", "0.99"]) == 1
+    assert tk.main(["task", "--model", "m"]) == 0
+
+
+def test_promise_report_has_interval_and_lower_bound_gate(monkeypatch):
+    _oracle(monkeypatch, correct=True)
+    out: list[str] = []
+    assert ev.run("synthetic", "openrouter", ["m1"], out=out.append) == 0
+    assert "IC95" in out[0]
+    assert ev.run("synthetic", "openrouter", ["m1"], min_lower_bound=0.99, out=lambda _s: None) == 1
+    assert ev.main(["promise", "--model", "m1", "--min-lower-bound", "0.99"]) == 1
+    assert ev.main(["promise", "--model", "m1"]) == 0

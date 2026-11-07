@@ -613,6 +613,9 @@ def run_scenario(scn: Scenario, ctx: Ctx) -> Result:
     try:
         cassette_begin(ctx, scn.id)
         reset_world(ctx)
+        ws = ctx.env.get("EVI_WORKSPACE")
+        if scn.validation_mode and ws and ws.startswith("/tmp/evi-sim-"):  # wiped by the next reset_world
+            ctx.exec("agent-api", "sh", "-c", f"printf '%s' '{scn.validation_mode}' > '{ws}/.sim-validation-mode'")
         base = ctx.today()
         ctx.set_clock(schema.parse_relative(scn.clock, base, ctx.tz) if scn.clock else ctx.now())
         seed = schema.resolve_seed(scn.seed, base, ctx.tz)

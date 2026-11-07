@@ -10,14 +10,14 @@
   - Files: `agent/services/answer_validation.py`, `agent/services/turn_log.py`, `agent/main.py`, `agent/db.py`, `tests/unit/test_answer_validation.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_answer_validation.py tests/unit/test_chat_invoke.py tests/unit/test_db.py -q`
 
-- [ ] 1.3 Modo `rewrite` (padrão desligado): `action_without_tool` troca a resposta por mensagem corretiva determinística; `unsourced_*` só marcam; cenários de simulação com cassete
+- [x] 1.3 Modo `rewrite` (padrão desligado): `action_without_tool` troca a resposta por mensagem corretiva determinística; `unsourced_*` só marcam; cenários de simulação com cassete
   - SCN-VAL-04
   - Files: `agent/services/answer_validation.py`, `agent/main.py`, `tests/unit/test_answer_validation.py`, `tests/sim/scenarios/validation/`, `tests/sim/cassettes/`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_answer_validation.py -q` e `./scripts/evi-sim run --tag validation --repeat 3 --llm fill`
 
 ## 2. Rigor das avaliações
 
-- [ ] 2.1 `testing/llm_eval/stats.py` (Wilson 95 %), saída com intervalo em `debt`/`task`/`promise`, gate `--min-lower-bound` (o isolamento por modelo já existe em `--model`)
+- [x] 2.1 `testing/llm_eval/stats.py` (Wilson 95 %), saída com intervalo em `debt`/`task`/`promise`, gate `--min-lower-bound` (o isolamento por modelo já existe em `--model`)
   - SCN-VAL-05
   - Files: `agent/testing/llm_eval/stats.py`, `agent/testing/llm_eval/debt.py`, `agent/testing/llm_eval/task.py`, `agent/testing/llm_eval/promise.py`, `tests/unit/test_llm_eval.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_llm_eval.py -q` e `./scripts/evi-test llm-eval debt --model <M1,M2>`

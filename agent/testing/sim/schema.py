@@ -36,7 +36,7 @@ JOBS = ("heartbeat", "daily-summary", "briefing", "briefing-evening", "contact-l
 # agent tables a scenario may inspect via expect.postgres (never free-form SQL)
 PG_TABLES = ("pending_commitments", "whatsapp_contacts", "messages", "session_tool_snapshots", "turn_log", "probe_log", "reminders", "reminder_fires", "wa_conversation_state", "briefing_log", "awaiting_dismissed", "scheduled_tasks", "contact_policy")
 
-TOP_KEYS = {"id", "title", "tags", "source", "clock", "seed", "steps", "judge", "description"}
+TOP_KEYS = {"id", "title", "tags", "source", "clock", "seed", "steps", "judge", "description", "validation_mode"}
 STEP_KEYS = set(STEP_TYPES) | {"expect", "judge"}
 EXPECT_KEYS = {
     "reply_within_s",
@@ -172,6 +172,7 @@ class Scenario:
     steps: list[Step]
     path: str = ""
     judge: Any = None  # accepted, ignored (LLM-as-judge is off)
+    validation_mode: str | None = None  # EVI_ANSWER_VALIDATION override for this scenario (sim only)
 
 
 def _err(path: str, where: str, msg: str) -> ScenarioError:
@@ -319,6 +320,9 @@ def parse_scenario(data: Any, path: str = "<memory>") -> Scenario:
     clock = data.get("clock")
     if clock is not None and not is_relative(clock):
         raise _err(path, "clock", "must be 'D<n> HH:MM'")
+    validation_mode = data.get("validation_mode")
+    if validation_mode is not None and validation_mode not in ("off", "shadow", "rewrite"):
+        raise _err(path, "validation_mode", "must be off|shadow|rewrite")
     seed = data.get("seed") or {}
     _check_keys(seed, SEED_KEYS, path, "seed")
     tags = data.get("tags") or []
@@ -387,6 +391,7 @@ def parse_scenario(data: Any, path: str = "<memory>") -> Scenario:
         steps=steps,
         path=path,
         judge=data.get("judge"),
+        validation_mode=validation_mode,
     )
 
 

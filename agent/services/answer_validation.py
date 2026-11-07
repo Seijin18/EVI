@@ -60,7 +60,7 @@ _WEEKDAY_PAREN = re.compile(
 
 _STEM = r"(?:criad|agendad|salv|anotad|cancelad|apagad|enviad|movid|adiad|conclu[ií]d)"
 _FIRST_PERSON = re.compile(
-    r"\b(criei|agendei|enviei|apaguei|marquei|movi|adiei|salvei|anotei|cancelei|conclu[í])(?!\w)",
+    r"\b(criei|agendei|enviei|mandei|apaguei|marquei|movi|adiei|salvei|anotei|cancelei|conclu[í])(?!\w)",
     re.IGNORECASE,
 )
 _PASSIVE = re.compile(r"\b(?:foi|ficou)\s+(" + _STEM + r")[oa]s?\b", re.IGNORECASE)
@@ -76,8 +76,9 @@ _NOT_A_CLAIM = re.compile(
     re.IGNORECASE,
 )
 _SENTENCES = re.compile(r"(?<=[.!?\n])\s+")
-# "enviei"/"enviado": no send tool exists, so claiming it is always a miss.
-_ALWAYS_UNPROVEN = frozenset({"enviei", "enviad"})
+# First-person "enviei"/"mandei": no send tool exists, so claiming it is always a miss. The
+# passive ("foi enviado") often just describes data that was read, so it is not in this set.
+_ALWAYS_UNPROVEN = frozenset({"enviei", "mandei"})
 
 
 def _empty() -> dict[str, set[str]]:
@@ -208,8 +209,32 @@ def today_anchor(now=None, days: int = 14) -> dict[str, set[str]]:
     return anchor
 
 
+# Fixed, deterministic corrective message (never quotes the original reply).
+CORRECTIVE_MESSAGE = (
+    "Não consegui confirmar que fiz isso (nenhuma ação foi registrada). Quer que eu tente de novo?"
+)
+
+
+def _sim_override() -> str | None:
+    """evi-sim only (EVI_SIM=1): a scenario may set the mode through `<workspace>/.sim-validation-mode`
+    (the workspace is wiped between scenarios, so the override never leaks)."""
+    if os.getenv("EVI_SIM", "").strip() != "1":
+        return None
+    try:
+        root = os.getenv("EVI_WORKSPACE") or ""
+        if not root.startswith("/tmp/evi-sim-"):  # same guard as the runner: never a real workspace
+            return None
+        with open(os.path.join(root, ".sim-validation-mode"), encoding="utf-8") as fh:
+            return fh.read().strip().lower() or None
+    except OSError:
+        return None
+
+
 def mode() -> str:
-    value = (os.getenv("EVI_ANSWER_VALIDATION") or "shadow").strip().lower()
+    """`off` | `shadow` (default) | `rewrite`. Only turn `rewrite` on after the shadow measurement
+    window shows a low false-positive rate for recalled earlier turns ("você agendou?" ->
+    "agendei ontem") and descriptive passives ("foi cancelada pelo organizador")."""
+    value = (_sim_override() or os.getenv("EVI_ANSWER_VALIDATION") or "shadow").strip().lower()
     return value if value in MODES else "shadow"
 
 
@@ -227,6 +252,31 @@ def _claims_action(reply: str) -> list[str]:
                     continue
                 found.append(m.group(1).lower())
     return found
+
+
+def claims_first_person(reply: str) -> bool:
+    """True when the reply makes a first-person or short-opening ("Evento criado.") action claim.
+    The passive voice alone ("foi enviado") may only describe data that was read: it flags but
+    never qualifies for a rewrite."""
+    for sentence in _SENTENCES.split(reply or ""):
+        sentence = sentence.strip()
+        if not sentence or sentence.endswith("?"):
+            continue
+        for pat in (_FIRST_PERSON, _OPENING):
+            for m in pat.finditer(sentence):
+                if not _NOT_A_CLAIM.search(sentence[max(0, m.start() - 40) : m.start()]):
+                    return True
+    return False
+
+
+def _no_write_succeeded(collector: Any) -> bool:
+    """No write tool ran in the turn, or every one failed (`ok is False`). A deletion that was
+    only staged (preview awaiting "sim") is not a done action. Partial success -> False."""
+    from services.write_guard import WRITE_TOOLS
+
+    staged = {"delete_emails", "delete_emails_by_query"} if getattr(collector, "pending_preview", None) else set()
+    writes = [t for t in collector.tools() if t["name"] in WRITE_TOOLS and t["name"] not in staged]
+    return all(t["ok"] is False for t in writes)
 
 
 def check(
@@ -272,10 +322,45 @@ def validate_turn(
     try:
         if mode() == "off" or is_test or channel in SKIPPED_CHANNELS or not reply or collector is None:
             return None
-        # TODO(task 1.3): mode "rewrite" swaps the reply for action_without_tool; until then
-        # it behaves like "shadow" (reply unchanged).
         flags = check(reply, user_message, collector.evidence(), collector.write_ok(), today_anchor())
         return [{"kind": f.kind} for f in flags]
     except Exception as exc:
         soft_fail("answer_validation.validate_turn", exc)
         return None
+
+
+def apply_validation(
+    reply: str | None,
+    user_message: str,
+    collector: Any,
+    *,
+    channel: str | None,
+    is_test: bool,
+) -> tuple[str | None, list[dict[str, Any]] | None]:
+    """`validate_turn` plus the `rewrite` mode: returns `(reply_to_use, validation)`.
+
+    Only `action_without_tool` rewrites (to `CORRECTIVE_MESSAGE`), only in `rewrite` mode and
+    never when a write tool succeeded in the turn; `unsourced_*` only mark. The stored record
+    gets `rewritten: true` on the action flag. Any failure keeps the original reply. Never raises.
+
+    Rewrite needs a first-person/short-opening claim (passive only flags) and no write tool that
+    succeeded (none called, or all failed; a partial success only flags). Callers must pass the
+    model's text, before any code-built addition (e.g. the delete preview), and append that
+    addition to whatever comes back. Turn `rewrite` on only after the shadow window shows a low
+    false-positive rate (recalled earlier turns, descriptive passives)."""
+    validation = validate_turn(reply, user_message, collector, channel=channel, is_test=is_test)
+    try:
+        if (
+            validation
+            and mode() == "rewrite"
+            and any(v.get("kind") == ACTION_WITHOUT_TOOL for v in validation)
+            and claims_first_person(reply or "")
+            and _no_write_succeeded(collector)
+        ):
+            validation = [
+                {**v, "rewritten": True} if v.get("kind") == ACTION_WITHOUT_TOOL else v for v in validation
+            ]
+            return CORRECTIVE_MESSAGE, validation
+    except Exception as exc:
+        soft_fail("answer_validation.apply_validation", exc)
+    return reply, validation

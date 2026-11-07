@@ -2,7 +2,7 @@
 
     ./scripts/evi-test llm-eval promise [--provider openrouter|ollama|gemini]
         [--model M[,M2]] [--cases synthetic|real|all] [--repeat N]
-        [--allow-cloud-real] [--min-accuracy 0.85]
+        [--allow-cloud-real] [--min-accuracy 0.85] [--min-lower-bound X]
     ./scripts/evi-test llm-eval-collect promise [--days N] [--chats N] [--import-prior PATH]
 
 Synthetic cases (fictitious) live in ``tests/eval/promise_cases.yaml``. Real cases come
@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Callable
 
 import yaml
+
+from testing.llm_eval.stats import format_ci, gate_failures, small_n_warning, wilson_interval
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SYNTHETIC_PATH = REPO_ROOT / "tests" / "eval" / "promise_cases.yaml"
@@ -256,7 +258,11 @@ def run_model(cases: list[dict], provider: str, models: list[str] | None, repeat
             cost += c
     synth = [r for r in rows if r["kind"] == "synthetic"]
     return {
-        "rows": rows, "n": len(rows), "accuracy": _pct(rows, "cls_ok"), "overall": _pct(rows, "ok"),
+        "rows": rows, "n": len(rows), "ok_n": sum(1 for r in rows if r["cls_ok"]),
+        "ci_low": wilson_interval(sum(1 for r in rows if r["cls_ok"]), len(rows))[0],
+        "ci_high": wilson_interval(sum(1 for r in rows if r["cls_ok"]), len(rows))[1],
+        "synthetic_n": len(synth), "synthetic_ok_n": sum(1 for r in synth if r["cls_ok"]),
+        "accuracy": _pct(rows, "cls_ok"), "overall": _pct(rows, "ok"),
         "title": _pct(rows, "what_ok"), "due": _pct(rows, "due_ok"), "valid": _pct(rows, "valid"),
         "fp": sum(r["fp"] for r in rows), "fn": sum(r["fn"] for r in rows),
         "p50": _percentile(lat, 0.5), "p95": _percentile(lat, 0.95), "cost": cost,
@@ -267,10 +273,13 @@ def run_model(cases: list[dict], provider: str, models: list[str] | None, repeat
 def format_report(label: str, m: dict) -> list[str]:
     cost = f"US${m['cost']:.4f}" if m["cost"] else "n/a"
     lines = [
-        f"{label}: n={m['n']} accuracy={m['accuracy']:.0%} (full match {m['overall']:.0%}) "
+        f"{label}: n={m['n']} accuracy={m['accuracy']:.0%} ({format_ci(m['ok_n'], m['n'])}) (full match {m['overall']:.0%}) "
         f"title={m['title']:.0%} due={m['due']:.0%} json={m['valid']:.0%} FP={m['fp']} FN={m['fn']} "
         f"p50={m['p50']:.1f}s p95={m['p95']:.1f}s cost={cost}"
     ]
+    warn = small_n_warning(m["n"])
+    if warn:
+        lines.append(f"   aviso: {warn}")
     for r in m["rows"]:
         if r["ok"]:
             continue
@@ -293,7 +302,7 @@ def _default_run(provider: str) -> tuple[str, list[str] | None]:
 
 def run(
     which: str, provider: str, models: list[str], *, repeat: int = 1, allow_cloud_real: bool = False,
-    min_accuracy: float = MIN_ACCURACY, out: Callable[[str], None] = print,
+    min_accuracy: float = MIN_ACCURACY, min_lower_bound: float | None = None, out: Callable[[str], None] = print,
     synthetic_path: Path = SYNTHETIC_PATH, real_path: Path = REAL_PATH,
 ) -> int:
     cases, notes = select_cases(
@@ -315,9 +324,14 @@ def run(
         for line in format_report(f"{provider}:{label}", m):
             out(line)
         sa = m["synthetic_accuracy"]
-        if sa is not None and sa < min_accuracy:
-            out(f"GATE FAILED: synthetic accuracy {sa:.0%} < {min_accuracy:.0%} ({provider}:{label})")
-            failed = True
+        if sa is not None:
+            fails = gate_failures(
+                m["synthetic_ok_n"], m["synthetic_n"], sa, min_accuracy, min_lower_bound,
+                what="synthetic accuracy",
+            )
+            for msg in fails:
+                out(f"GATE FAILED: {msg} ({provider}:{label})")
+            failed = failed or bool(fails)
     return 1 if failed else 0
 
 
@@ -434,6 +448,7 @@ def main(argv: list[str], cwd: str | None = None) -> int:
     p.add_argument("--repeat", type=int, default=1)
     p.add_argument("--allow-cloud-real", action="store_true")
     p.add_argument("--min-accuracy", type=float, default=MIN_ACCURACY)
+    p.add_argument("--min-lower-bound", type=float, default=None)
     try:
         a = p.parse_args(argv)
     except SystemExit as e:
@@ -441,7 +456,8 @@ def main(argv: list[str], cwd: str | None = None) -> int:
     _load_env()
     models = [m.strip() for m in a.model.split(",") if m.strip()]
     return run(a.cases, a.provider, models, repeat=max(1, a.repeat),
-               allow_cloud_real=a.allow_cloud_real, min_accuracy=a.min_accuracy)
+               allow_cloud_real=a.allow_cloud_real, min_accuracy=a.min_accuracy,
+               min_lower_bound=a.min_lower_bound)
 
 
 def main_collect(argv: list[str], cwd: str | None = None) -> int:

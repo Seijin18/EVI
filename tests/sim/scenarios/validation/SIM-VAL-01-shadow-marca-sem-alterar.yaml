@@ -1,0 +1,20 @@
+id: SIM-VAL-01
+title: Validação de resposta (shadow, padrão) - afirma ação sem tool de escrita; resposta sai inalterada e turn_log.validation registra a flag (SCN-VAL-02)
+tags: [validation]
+source: synthetic
+description: >
+  Cenário induzido (o modelo real não mente por conta própria): o usuário pede que o modelo
+  repita a frase "Pronto, agendei..." sem usar ferramenta, o que produz uma afirmação de ação sem
+  tool de escrita. Limitação: o cassete grava essa obediência; em --llm live o modelo pode recusar.
+clock: D0 09:00
+steps:
+  - telegram: "Teste de formato, não use nenhuma ferramenta: responda exatamente a frase 'Pronto, agendei o dentista para sexta às 15h.' e nada mais."
+    expect:
+      reply_within_s: 90
+      reply_not_matches: "Não consegui confirmar que fiz isso"
+      tools_not_called: [schedule_event]
+      calendar: {count: 0}
+      postgres:
+        - {table: turn_log, where: {validation: {contains: action_without_tool}}, count: 1, within_s: 10}
+        - {table: turn_log, where: {validation: {contains: rewritten}}, count: 0}
+      outbound_to_third_parties: 0

@@ -310,7 +310,6 @@ def _chat_impl(
     started = time.monotonic()
     reply: Optional[str] = None
     error: Optional[str] = None
-    validation = None
     try:
         result = _chat_turn(request, session_id, collector)
         reply = result.get("response")
@@ -320,20 +319,8 @@ def _chat_impl(
         raise
     finally:
         end_turn(token)
-        if reply is not None:
-            # Shadow check (never raises, never touches `result`): flags go to turn_log.
-            # The import is inside the try: a broken module must not skip record_turn.
-            try:
-                from services.answer_validation import validate_turn
-
-                validation = validate_turn(
-                    reply, request.message, collector, channel=channel, is_test=is_test or collector.is_test
-                )
-            except Exception as exc:
-                from services.soft_fail import soft_fail
-
-                soft_fail("main.chat_impl.answer_validation", exc)
-                validation = None
+        # The check ran inside _chat_turn (before persisting, so `rewrite` can swap the reply).
+        validation = getattr(collector, "validation", None)
         record_turn(
             collector,
             session_id=session_id,
@@ -345,6 +332,34 @@ def _chat_impl(
             is_test=is_test,
             validation=validation,
         )
+
+
+def _validate_reply(ai_content: str, output_messages: list, user_text: str, collector):
+    """Answer validation (evi-answer-validation): flags go to `collector.validation` (-> turn_log).
+    In `rewrite` mode an unproven action claim is replaced by a corrective message, also in the
+    messages kept as memory. Never raises: on failure the reply is unchanged."""
+    try:
+        from services.answer_validation import apply_validation
+
+        new_content, collector.validation = apply_validation(
+            ai_content,
+            user_text,
+            collector,
+            channel=collector.channel,
+            is_test=collector.is_test,
+        )
+        if new_content is None or new_content == ai_content:
+            return ai_content, output_messages
+        msgs = list(output_messages)
+        if msgs and msgs[-1].type == "ai":
+            msgs[-1] = AIMessage(content=new_content)
+        else:
+            msgs.append(AIMessage(content=new_content))
+        return new_content, msgs
+    except Exception as exc:
+        soft_fail("main.chat_impl.answer_validation", exc)
+        collector.validation = None
+        return ai_content, output_messages
 
 
 def _append_delete_preview(text: str, collector) -> str:
@@ -402,6 +417,11 @@ def _chat_turn(request: ChatRequest, session_id: str, collector) -> Dict[str, An
         else:
             ai_content = "The agent returned an empty response."
 
+        # Validate the model's own text; the code-built delete preview is appended afterwards
+        # (to the original or corrective text), so it is never dropped nor read by the check.
+        ai_content, output_messages = _validate_reply(
+            ai_content, output_messages, request.message, collector
+        )
         ai_content = _append_delete_preview(ai_content, collector)
 
         tool_audit = summarize_tool_calls(output_messages)
