@@ -33,6 +33,6 @@
   - SCN-CID-05
   - Files: `tests/sim/scenarios/contact-identity/SIM-CID-01-ligia-pessoa-e-grupos.yaml`, `docs/testing.md`
   - Verify: `./scripts/evi-sim run --tag critical --repeat 3 --llm fill` e `./scripts/evi-sim run --tag critical --llm replay`
-- [ ] 4.2 Docs (`docs/operations.md`), roadmap/BACKLOG e specs sincronizadas
+- [x] 4.2 Docs (`docs/operations.md`), roadmap/BACKLOG e specs sincronizadas
   - Files: `docs/operations.md`, `openspec/BACKLOG.md`, `Progress.md`
   - Verify: `openspec validate --specs`

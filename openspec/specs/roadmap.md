@@ -321,6 +321,11 @@ Perplexity: "toda sexta 18h, resuma meus e-mails da semana".
 Change: [`evi-extraction-precision`](../changes/archive/2026-10-20-evi-extraction-precision/proposal.md).
 As-built: dívida de resposta ignora acenos ("Boa" logo após fala do usuário, vocabulário v3) e só consulta o juiz LLM (`DEBT`, OpenRouter ZDR) em mensagens ambíguas, com veredito guardado por mensagem e falha segura (sem veredito = continua dívida); o item mostra a última fala do usuário. Tarefas por regex **sem data** passam pelo juiz `TASK` (`needs_eval`, ≤ 6 tentativas, fallback 48 h). Reações 👍/👎 (`message_reaction`) em mensagem do briefing ou de resposta do chat viram feedback. `llm-eval debt` 100 % (28), `llm-eval task` 97–100 % (32).
 
+### Etapa 40 — Identidade dos contatos — `evi-contact-identity` — **Done** (2026-11-07)
+
+Change: [`evi-contact-identity`](../changes/archive/2026-11-07-evi-contact-identity/proposal.md).
+As-built: `phone_identity.normalize_phone/variants/jid_kind` (sem dependência nova; substitui o código de variantes da política); `whatsapp_contacts` ganha `kind`, `phone_e164` (único por pessoa), `name_norm` (nomes separados por `|`) e `dup_of`; uma só busca em SQL (nome exato primeiro, pessoa antes de grupo, número parcial só pelo final) usada por registro, filesystem e comandos de política, com o caminho antigo como complemento quando o banco não tem o nome exato; dar nome de pessoa a grupo é recusado; `/contatos duplicados` + fusão confirmada por botão (diretório antes do SQL, política mais restritiva vence, JID descartado vira alias que `canonical_jid` segue até 3 saltos); `scripts/evi-contacts audit|apply --yes` (transação única com LOCK e backup por execução). Origem: falha da busca "Lígia" em 29/10. Pendência de operação: rodar `evi-contacts apply --yes` após o deploy.
+
 ### Etapa 39 — Política de contatos — `evi-contact-policy` — **Done** (2026-11-07)
 
 Change: [`evi-contact-policy`](../changes/archive/2026-11-07-evi-contact-policy/proposal.md).

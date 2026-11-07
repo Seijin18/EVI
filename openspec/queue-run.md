@@ -1,8 +1,8 @@
 # Execução da fila — iniciada 2026-11-07 (4ª rodada)
 ## Estado
-- Change atual: evi-contact-identity (fase: ativar)
+- Change atual: evi-conversation-search (fase: ativar)
 - Ordem: evi-contact-policy (#61) → evi-contact-identity (#62) → evi-conversation-search (#63) → evi-backup-restore (#64) → evi-answer-validation (#65) → evi-study-calendar (#66) → evi-capability-gaps (#67) → evi-approval-inbox (#68)
-- Concluídos: evi-contact-policy (arquivado 2026-11-07, commits ec2fbf3..1dffe80 + archive)
+- Concluídos: evi-contact-policy (arquivado 2026-11-07, commits ec2fbf3..1dffe80 + archive), evi-contact-identity (arquivado 2026-11-07, commits 56c25a2..f906277 + archive)
 - Pulados: #69–#78 (`evi-meeting-prep` … `evi-night-shift`) — "A propor" só no rascunho `docs/drafts/brainstorm-assistente-2026-10-20.md`, sem etapa no roadmap; decisões de produto (oficina em container, night-shift, visão) são do usuário. `evi-direct-answers` (#70) — condicional à medição do #65; `evi-direct-send` (#73) — condicional a aprovação sem edição ≥ 70 % no #72. `evi-console` — futuro.
 - Linha de base (2026-11-07): 1780 unit passed, smoke 15/15, ruff, `openspec validate --specs` 10/10, 8 serviços no ar.
 ## Decisões tomadas sem o usuário
