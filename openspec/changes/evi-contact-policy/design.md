@@ -115,3 +115,18 @@ Conferido contra o código atual antes de implementar; as decisões acima valem,
 - Callbacks: hoje todo `callback_query` vai para `handle_briefing_callback`; a task 2.1 adiciona o ramo
   `p1:` no despacho de `process_telegram_update` antes dele.
 - Linhas citadas de `evolution_discovery` mudaram (260/266/346).
+
+### Modo de falha e consistência (decidido em 2026-11-07, revisão da task 1.1)
+
+- **Banco indisponível**: `ingest_allowed` e `send_allowed` usam a **última linha conhecida** do JID (o cache
+  guarda a entrada expirada só para isso). Sem nenhuma linha vista para o JID, **falham fechado** (False)
+  para qualquer JID que não seja o de controle: privacidade vale mais que uma mensagem perdida (a Evolution
+  não reentrega, mas com o banco fora o estado, as promessas e as dívidas já não funcionam de qualquer forma).
+- **Identidade `@lid`**: a consulta olha a linha do JID original **e** a do canônico; vale a mais
+  restritiva. Assim uma política gravada sob `@lid` antes de o alias ser conhecido não é perdida.
+- **Corrida**: `set_policy` grava a linha nova direto no cache (e sobe um contador de geração); uma leitura
+  que começou antes não sobrescreve a escrita mais nova.
+- **Padrão efetivo** (com `EVI_WHATSAPP_SKIP_GROUPS=false` o grupo sem linha ingere) é o mesmo em
+  `ingest_allowed` e no merge parcial de `set_policy`.
+- **Semente**: preguiçosa (primeira consulta, `set_policy` ou `list_restricted`), protegida por trava e por
+  `soft_fail`: falha na semente não muda o resultado da consulta.
