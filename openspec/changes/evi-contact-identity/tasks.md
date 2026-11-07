@@ -11,7 +11,7 @@
   - SCN-CID-03
   - Files: `agent/db.py`, `agent/services/contact_registry.py`, `tests/unit/test_db.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_db.py tests/unit/test_contact_registry.py -q`
-- [ ] 2.2 Migração idempotente (classifica `kind`, calcula `phone_e164` e `name_norm`, limpa `phone`/`display_name` de grupo; quando duas linhas disputam o mesmo número, **fica canônica a de `name_source='user'`**, a outra vira `dup_of`) + `scripts/evi-contacts audit`
+- [x] 2.2 Migração idempotente (classifica `kind`, calcula `phone_e164` e `name_norm`, limpa `phone`/`display_name` de grupo; quando duas linhas disputam o mesmo número, **fica canônica a de `name_source='user'`**, a outra vira `dup_of`) + `scripts/evi-contacts audit`
   - SCN-CID-04
   - Files: `agent/db.py`, `scripts/evi-contacts`, `tests/unit/test_contact_identity_migration.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_contact_identity_migration.py -q`

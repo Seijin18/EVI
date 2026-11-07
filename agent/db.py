@@ -3,6 +3,7 @@
 import json
 import os
 import threading
+from datetime import datetime, timezone
 from contextlib import contextmanager
 from typing import Any, Dict, List
 
@@ -1019,6 +1020,158 @@ def bulk_touch_whatsapp_labels(items: List[tuple[str, str]]) -> int:
                 if attempt:
                     raise
     return 0
+
+
+_IDENTITY_COLS = (
+    "jid", "whatsapp_label", "display_name", "aliases", "phone", "notes", "name_source",
+    "created_at", "kind", "phone_e164", "name_norm", "dup_of",
+)
+_IDENTITY_FIELDS = ("kind", "phone_e164", "name_norm", "dup_of", "phone", "display_name", "name_source", "notes")
+
+
+def _mask_jid(jid: str) -> str:
+    """Last four digits of the JID's number only (never a name)."""
+    digits = "".join(c for c in str(jid).split("@", 1)[0] if c.isdigit())
+    return "***" + digits[-4:] if digits else "***"
+
+
+def plan_contact_identity(rows: List[Dict[str, Any]]) -> tuple[Dict[str, Dict[str, Any]], Dict[str, Any]]:
+    """Pure: target identity state per row that needs a change, plus the report.
+
+    Canonical owner of a number shared by several person rows: ``name_source='user'``,
+    else a filled ``display_name``, else the oldest ``created_at`` (then jid). Losers get
+    ``phone_e164`` NULL and ``dup_of`` = canonical JID. Group rows lose the garbage
+    ``phone`` and the person's ``display_name`` (kept in ``notes``); ``whatsapp_label``
+    is untouched. Deterministic, so a second run plans nothing.
+    """
+    targets: Dict[str, Dict[str, Any]] = {}
+    by_phone: Dict[str, List[Dict[str, Any]]] = {}
+    report: Dict[str, Any] = {
+        "total": len(rows), "kinds": {}, "phone_e164_set": 0, "invalid_phone": 0,
+        "groups_phone_cleared": 0, "groups_name_cleared": 0, "dup_pairs": [],
+        "name_norm_set": 0, "changed": 0,
+    }
+    for r in rows:
+        kind, e164, name_norm = _contact_identity(
+            r["jid"], r.get("display_name"), r.get("aliases"), r.get("whatsapp_label")
+        )
+        t = {
+            "kind": kind, "phone_e164": e164, "dup_of": None, "phone": r.get("phone"),
+            "display_name": r.get("display_name"), "name_source": r.get("name_source"),
+            "notes": r.get("notes"),
+        }
+        if kind == "group":
+            if r.get("phone"):
+                t["phone"] = None
+                report["groups_phone_cleared"] += 1
+            dn = r.get("display_name")
+            if dn:
+                t["display_name"] = None
+                t["name_source"] = None
+                prev = (r.get("notes") or "").strip()
+                tag = f"[nome anterior removido do grupo: {dn}]"
+                t["notes"] = f"{prev}\n{tag}" if prev else tag
+                report["groups_name_cleared"] += 1
+            # Aliases/display_name of a group may carry a person's name: label only.
+            _, _, name_norm = _contact_identity(r["jid"], None, None, r.get("whatsapp_label"))
+            t["name_source"] = None if not t["display_name"] else t["name_source"]
+        elif kind == "person":
+            if e164:
+                by_phone.setdefault(e164, []).append(r)
+            else:
+                report["invalid_phone"] += 1
+        t["name_norm"] = name_norm
+        targets[r["jid"]] = t
+        report["kinds"][kind] = report["kinds"].get(kind, 0) + 1
+    for e164, group in by_phone.items():
+        group.sort(key=lambda x: (
+            x.get("name_source") != "user", not (x.get("display_name") or "").strip(),
+            x.get("created_at") is None, x.get("created_at") or 0, x["jid"],
+        ))
+        canon = group[0]["jid"]
+        for loser in group[1:]:
+            targets[loser["jid"]]["phone_e164"] = None
+            targets[loser["jid"]]["dup_of"] = canon
+            report["dup_pairs"].append((_mask_jid(loser["jid"]), _mask_jid(canon)))
+    out: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        t = targets[r["jid"]]
+        if t["phone_e164"]:
+            report["phone_e164_set"] += 1
+        if t["name_norm"]:
+            report["name_norm_set"] += 1
+        if any((t[f] or None) != (r.get(f) or None) for f in _IDENTITY_FIELDS):
+            out[r["jid"]] = t
+    report["changed"] = len(out)
+    return out, report
+
+
+def migrate_contact_identity(apply: bool = False) -> Dict[str, Any]:
+    """Fill kind/phone_e164/name_norm/dup_of on ``whatsapp_contacts`` (dry-run by default).
+
+    ``apply=True`` snapshots the table once into ``whatsapp_contacts_pre_identity`` and
+    writes everything in ONE transaction (all-or-nothing). Numbers are freed before they
+    are re-assigned so the partial unique index is never violated. Idempotent.
+    """
+    with _conn() as conn:
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                if apply:
+                    # Same transaction, BEFORE the read that feeds the plan: live writers
+                    # wait instead of racing the snapshot (SELECTs are not blocked).
+                    cur.execute("LOCK TABLE whatsapp_contacts IN SHARE ROW EXCLUSIVE MODE")
+                cur.execute(f"SELECT {', '.join(_IDENTITY_COLS)} FROM whatsapp_contacts ORDER BY jid")
+                rows = [dict(r) for r in cur.fetchall()]
+            targets, report = plan_contact_identity(rows)
+            report["applied"] = False
+            if not apply or not targets:
+                conn.rollback()
+                return report
+            cur_by_jid = {r["jid"]: r for r in rows}
+            with conn.cursor() as cur:
+                backup = "whatsapp_contacts_pre_identity_" + datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+                cur.execute(f"CREATE TABLE {backup} AS TABLE whatsapp_contacts")
+                report["backup_table"] = backup
+                free = [j for j, t in targets.items()
+                        if cur_by_jid[j].get("phone_e164") and cur_by_jid[j]["phone_e164"] != t["phone_e164"]]
+                if free:
+                    cur.execute(
+                        "UPDATE whatsapp_contacts SET phone_e164 = NULL WHERE jid = ANY(%s)", (free,)
+                    )
+                for jid, t in targets.items():
+                    cur.execute(
+                        "UPDATE whatsapp_contacts SET kind = %s, phone_e164 = %s, name_norm = %s, "
+                        "dup_of = %s, phone = %s, display_name = %s, name_source = %s, notes = %s "
+                        "WHERE jid = %s",
+                        (t["kind"], t["phone_e164"], t["name_norm"], t["dup_of"], t["phone"],
+                         t["display_name"], t["name_source"], t["notes"], jid),
+                    )
+            conn.commit()
+            report["applied"] = True
+            return report
+        except Exception:
+            conn.rollback()
+            raise
+
+
+def format_contact_identity_report(report: Dict[str, Any]) -> str:
+    kinds = ", ".join(f"{k}={v}" for k, v in sorted(report["kinds"].items())) or "-"
+    lines = [
+        f"contact identity ({'APPLIED' if report.get('applied') else 'dry-run'})",
+        f"  rows: {report['total']}  by kind: {kinds}",
+        f"  phone_e164 set: {report['phone_e164_set']}  invalid person numbers: {report['invalid_phone']}",
+        f"  groups cleaned: phone={report['groups_phone_cleared']} display_name={report['groups_name_cleared']}",
+        f"  name_norm filled: {report['name_norm_set']}",
+        f"  rows to change: {report['changed']}",
+        f"  duplicates (dup_of): {len(report['dup_pairs'])}",
+    ]
+    lines += [f"    {a} -> canonical {b}" for a, b in report["dup_pairs"]]
+    if report.get("backup_table"):
+        lines += [
+            f"  backup table: {report['backup_table']} (holds contact names: sensitive data)",
+            f"  drop it when no longer needed: DROP TABLE {report['backup_table']};",
+        ]
+    return "\n".join(lines)
 
 
 def get_whatsapp_contact(jid: str) -> Dict[str, Any] | None:

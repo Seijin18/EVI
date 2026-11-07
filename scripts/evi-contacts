@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Identidade dos contatos (whatsapp_contacts): auditoria e migração idempotente.
+#
+#   ./scripts/evi-contacts audit          dry-run: mostra o que mudaria (padrão)
+#   ./scripts/evi-contacts apply          só imprime o que faria
+#   ./scripts/evi-contacts apply --yes    grava (tabela de segurança whatsapp_contacts_pre_identity)
+#
+# Roda dentro do agent-api quando ele está no ar (DATABASE_URL do compose); senão no host.
+# Nunca imprime segredos; JIDs saem mascarados (últimos 4 dígitos).
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export PYTHONPATH="${ROOT}/agent:${PYTHONPATH:-}"
+
+cmd="${1:-audit}"
+yes=0
+[[ " $* " == *" --yes "* ]] && yes=1
+case "$cmd" in
+  audit|apply) ;;
+  *) echo "uso: evi-contacts [audit|apply [--yes]]" >&2; exit 2 ;;
+esac
+apply=False
+if [[ "$cmd" == apply ]]; then
+  if (( yes )); then apply=True; else echo "sem --yes: apenas simulação (dry-run)." >&2; fi
+fi
+
+py='import db; r = db.migrate_contact_identity(apply='"$apply"'); print(db.format_contact_identity_report(r))'
+
+if [[ -n "$(docker compose -f "${ROOT}/docker-compose.yml" ps -q --status running agent-api 2>/dev/null)" ]]; then
+  exec docker compose -f "${ROOT}/docker-compose.yml" exec -T agent-api python3 -c "$py"
+fi
+exec python3 -c "$py"
