@@ -1295,3 +1295,103 @@ def test_contact_policy_roundtrip_and_only_if_missing():
     row = db.get_contact_policy(jid)
     assert row["ingest"] is False and row["label"] == "G" and row["updated_by"] == "me"
     assert jid in [r["jid"] for r in db.list_contact_policies()]
+
+
+@pytest.mark.ephemeral_db
+def test_purge_contact_rows_single_transaction_keeps_policy():
+    import db
+    from datetime import datetime, timezone
+
+    db.reset_db_init_for_tests()
+    db.init_db()
+    jid = f"{_uid()}@s.whatsapp.net"
+    lid = f"{_uid()}@lid"
+    other = f"{_uid()}@s.whatsapp.net"
+    now = datetime.now(timezone.utc)
+    for j in (jid, lid, other):
+        db.record_inbound(j, now, "oi", "m1")
+    with db._conn() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO awaiting_dismissed (jid, out_at) VALUES (%s, %s)", (jid, now))
+        cur.execute(
+            "INSERT INTO pending_commitments (source_id, type, title, source_chat) VALUES (%s, 'task', 't', %s)",
+            (_uid(), lid),
+        )
+        conn.commit()
+    db.upsert_contact_policy(jid, "direct", False, True, updated_by="test")
+    counts = db.purge_contact_rows([jid, lid])
+    assert counts == {"wa_conversation_state": 2, "pending_commitments": 1, "awaiting_dismissed": 1}
+    assert db.get_state(other) is not None
+    pol = db.get_contact_policy(jid)
+    assert pol is not None and pol["purged_at"] is not None and pol["ingest"] is False
+    db.delete_contact_policy(jid)
+
+
+@pytest.mark.ephemeral_db
+def test_purge_contact_rows_rolls_back_when_a_later_delete_fails(monkeypatch):
+    import db
+    from datetime import datetime, timezone
+
+    db.reset_db_init_for_tests()
+    db.init_db()
+    jid = f"{_uid()}@s.whatsapp.net"
+    other = f"{_uid()}@s.whatsapp.net"
+    now = datetime.now(timezone.utc)
+    for j in (jid, other):
+        db.record_inbound(j, now, "oi", "m1")
+    with db._conn() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO awaiting_dismissed (jid, out_at) VALUES (%s, %s)", (other, now))
+        cur.execute(
+            "INSERT INTO pending_commitments (source_id, type, title, source_chat) VALUES (%s, 'task', 't', %s)",
+            (_uid(), other),
+        )
+        conn.commit()
+    real_conn = db._conn
+
+    class _Cur:
+        def __init__(self, cur):
+            self._c = cur
+
+        def execute(self, sql, *a):
+            if "awaiting_dismissed" in sql:
+                raise RuntimeError("boom")
+            return self._c.execute(sql, *a)
+
+        def __getattr__(self, n):
+            return getattr(self._c, n)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return self._c.__exit__(*a)
+
+    class _Conn:
+        """Wraps the ``_conn()`` context manager; hands out a connection whose cursors fail."""
+
+        def __init__(self, cm):
+            self._cm = cm
+
+        def __enter__(self):
+            self._real = self._cm.__enter__()
+            return self
+
+        def __exit__(self, *a):
+            return self._cm.__exit__(*a)
+
+        def cursor(self, *a, **k):
+            return _Cur(self._real.cursor(*a, **k))
+
+        def commit(self):
+            self._real.commit()
+
+    monkeypatch.setattr(db, "_conn", lambda: _Conn(real_conn()))
+    with pytest.raises(RuntimeError):
+        db.purge_contact_rows([jid])
+    monkeypatch.setattr(db, "_conn", real_conn)
+    assert db.get_state(jid) is not None, "first DELETE rolled back"
+    assert db.get_state(other) is not None
+    with db._conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM pending_commitments WHERE source_chat = %s", (other,))
+        assert cur.fetchone()[0] == 1
+        cur.execute("SELECT count(*) FROM awaiting_dismissed WHERE jid = %s", (other,))
+        assert cur.fetchone()[0] == 1

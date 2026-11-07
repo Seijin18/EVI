@@ -308,13 +308,23 @@ def handle_policy_callback(cq: Dict[str, Any]) -> Dict[str, Any]:
         soft_fail("telegram_handler.policy_callback", exc)
         tn.answer_callback(cq_id, _POL_ERROR)
         return {"ok": True, "callback": "error", "answer": _POL_ERROR}
-    shown = {"applied": "✅ " + res.text, "cancelled": "✖ " + res.text}.get(res.status, res.text)
+    shown = {"applied": "✅ " + res.text, "cancelled": "✖ " + res.text, "partial": "⚠️ " + res.text}.get(res.status, res.text)
     tn.answer_callback(cq_id, shown)
     if message_id is not None:
-        if res.status in ("applied", "cancelled", "expired"):
+        if res.status in ("applied", "cancelled", "expired", "partial", "refused"):
             tn.edit_message_text(chat_id, message_id, shown)
         else:
             tn.edit_reply_markup(chat_id, message_id, None)
+    if res.status == "applied" and res.pending is not None and res.pending.action == "ingest_off":
+        # Offer to erase what is already stored: a NEW single-use confirmation, plain text.
+        try:
+            follow = contact_policy.purge_confirmation(res.pending)
+            if follow is not None:
+                tn.send_telegram_message(follow.text, chat_id=chat_id, reply_markup=follow.keyboard)
+        except Exception as exc:
+            from services.soft_fail import soft_fail
+
+            soft_fail("telegram_handler.policy_purge_offer", exc)
     return {"ok": True, "callback": res.status, "answer": shown}
 
 

@@ -110,8 +110,9 @@ Conferido contra o código atual antes de implementar; as decisões acima valem,
   spec `messaging-whatsapp` descreve esse comportamento condicional: o delta já o modifica.
 - Vereditos dos juízes são colunas de `wa_conversation_state` (`judge_in_id`, `judge_needs_reply`,
   `judge_at`): o purge faz `DELETE` da linha do JID (e aliases), não de tabela própria.
-- Diretório do contato: `contact_filesystem.contact_dir(jid)` (`$EVI_CONTACT_MEMORY_DIR/contacts/<jid
-  canônico sanitizado>`); o purge usa essa função, não um caminho montado à mão.
+- Diretório do contato: `$EVI_CONTACT_MEMORY_DIR/contacts/<jid sanitizado>`; o purge monta o caminho com
+  `sanitize_jid` **por alias** (cobre diretórios de `@lid` órfãos), confere que ele é um diretório real, não
+  symlink, dentro da raiz resolvida, e só então apaga.
 - Callbacks: hoje todo `callback_query` vai para `handle_briefing_callback`; a task 2.1 adiciona o ramo
   `p1:` no despacho de `process_telegram_update` antes dele.
 - Linhas citadas de `evolution_discovery` mudaram (260/266/346).
@@ -145,3 +146,17 @@ Conferido contra o código atual antes de implementar; as decisões acima valem,
   como completo. `sender_hash` do trace é HMAC com chave local.
 - Limitação registrada: `messaging/factory.get_messaging().send_text` não passa pela guarda de envio
   (sem chamadores de produção hoje) — entra na revisão de segurança (3.2).
+
+### Purge: garantias e limites (decidido em 2026-11-07, revisão da task 2.3)
+
+- **Só enquanto o bloqueio vale**: o ✅ do purge é recusado se a leitura voltou (`volta a ler`) entre os dois
+  toques. Recusa também qualquer JID de controle alcançado por alias.
+- **Honesto na falha**: banco primeiro, depois diretórios; falha em diretório devolve `partial` com o que não
+  foi apagado, nunca "apaguei" liso.
+- **O log de webhook não desfaz o purge**: `contact_policy.purged_at` marca a hora; `commitment_replay` e o
+  backfill do log ignoram linhas com `ts <= purged_at`.
+- **Limites conhecidos (não cobertos)**: `messages` (histórico do chat), `turn_log`, `session_tool_snapshots`,
+  `briefing_log`, lembretes/tarefas já criados a partir de compromissos, Qdrant/RAG, `EVI_WORKSPACE/memory`,
+  o cache em memória do resumo (expira), mensagens ainda retidas pela própria Evolution (um backfill ao vivo
+  depois de "volta a ler" pode trazê-las de volta) e uma janela estreita de corrida com webhook em voo.
+  Purgar um grupo sem linha de política não grava `purged_at`.

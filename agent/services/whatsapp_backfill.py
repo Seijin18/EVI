@@ -193,6 +193,9 @@ def backfill_from_evolution_log(
     ensure_contact(jid, label=label)
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     existing_ids = timeline_source_ids(jid)
+    from services import contact_policy
+
+    purged = contact_policy.purged_at(jid)  # the log must not undo a purge
 
     for line in log_path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -205,6 +208,8 @@ def backfill_from_evolution_log(
         if row.get("step") != "ingest":
             continue
         if row.get("sender") != jid:
+            continue
+        if contact_policy.covered_by_purge(row.get("ts"), purged):
             continue
         source_id = str(row.get("source_id") or "")
         preview = (row.get("raw_preview") or "").strip()

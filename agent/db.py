@@ -258,6 +258,7 @@ def _run_migrations() -> None:
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                     updated_by TEXT
                 );
+                ALTER TABLE contact_policy ADD COLUMN IF NOT EXISTS purged_at TIMESTAMPTZ;
                 """
             )
         conn.commit()
@@ -2277,6 +2278,48 @@ def list_jid_aliases() -> List[Dict[str, Any]]:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT lid, phone_jid, seen_at FROM wa_jid_alias ORDER BY seen_at DESC")
             return [dict(r) for r in cur.fetchall()]
+
+
+def list_lids_for_phone(phone_jid: str) -> List[str]:
+    """Every ``@lid`` with a learned alias to this phone JID."""
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT lid FROM wa_jid_alias WHERE phone_jid = %s", (phone_jid,))
+            return [r[0] for r in cur.fetchall()]
+
+
+def purge_contact_rows(
+    jids: List[str], stamp_jid: str | None = None, stamp_kind: str = "direct"
+) -> Dict[str, int]:
+    """Delete a contact's rows (any of ``jids``) from wa_conversation_state (judge_* verdicts
+    included), pending_commitments (source_chat) and awaiting_dismissed, in ONE transaction.
+
+    contact_policy and whatsapp_contacts rows are kept; instead ``purged_at`` is stamped on
+    the contact's policy rows (same transaction), so replays of the webhook log skip what
+    came before. With no row at all and ``stamp_jid`` given, a default direct row is created
+    to carry the stamp. Returns rows deleted per table."""
+    jids = [j for j in dict.fromkeys(jids) if j]
+    out = {"wa_conversation_state": 0, "pending_commitments": 0, "awaiting_dismissed": 0}
+    if not jids:
+        return out
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM wa_conversation_state WHERE jid = ANY(%s)", (jids,))
+            out["wa_conversation_state"] = cur.rowcount
+            cur.execute("DELETE FROM pending_commitments WHERE source_chat = ANY(%s)", (jids,))
+            out["pending_commitments"] = cur.rowcount
+            cur.execute("DELETE FROM awaiting_dismissed WHERE jid = ANY(%s)", (jids,))
+            out["awaiting_dismissed"] = cur.rowcount
+            cur.execute("UPDATE contact_policy SET purged_at = now() WHERE jid = ANY(%s)", (jids,))
+            if cur.rowcount == 0 and stamp_jid and stamp_kind == "direct":
+                cur.execute(
+                    "INSERT INTO contact_policy (jid, kind, ingest, send, updated_by, purged_at) "
+                    "VALUES (%s, 'direct', TRUE, TRUE, 'purge', now()) "
+                    "ON CONFLICT (jid) DO UPDATE SET purged_at = now()",
+                    (stamp_jid,),
+                )
+        conn.commit()
+    return out
 
 
 # --- contact_policy (evi-contact-policy) --------------------------------------

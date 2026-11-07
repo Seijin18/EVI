@@ -123,6 +123,7 @@ def replay_commitments_from_evolution_log(
 
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     seen_source_ids: set[str] = set()
+    purged: dict = {}
 
     for line in log_path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -138,6 +139,10 @@ def replay_commitments_from_evolution_log(
         if jid and sender != jid:
             continue
         if not jid and not contact_policy.ingest_allowed(sender):
+            continue
+        if sender not in purged:
+            purged[sender] = contact_policy.purged_at(sender)
+        if contact_policy.covered_by_purge(row.get("ts"), purged[sender]):  # the log must not undo a purge
             continue
         source_id = str(row.get("source_id") or "")
         if not source_id or source_id in seen_source_ids:

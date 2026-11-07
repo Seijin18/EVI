@@ -466,20 +466,8 @@ def telegram_webhook(
     )
 
 
-_SENDER_HASH_RANDOM = os.urandom(32)
-
-
-def _sender_hash_key() -> bytes:
-    """Local secret for the drop trace's sender hash: EVI_API_KEY, else a per-process key."""
-    key = os.getenv("EVI_API_KEY", "")
-    return key.encode("utf-8") if key else _SENDER_HASH_RANDOM
-
-
 def _policy_ingest_ok(msg, event: str, log_path, ts: str) -> bool:
     """Ingestion gate (evi-contact-policy): False drops the message with a text-free trace."""
-    import hashlib
-    import hmac
-
     from services import contact_policy
     from services.log_retention import append_jsonl
 
@@ -499,9 +487,7 @@ def _policy_ingest_ok(msg, event: str, log_path, ts: str) -> bool:
             "event": event,
             "reason": reason,
             "is_group": msg.is_group,
-            "sender_hash": hmac.new(
-                _sender_hash_key(), (msg.sender or "").encode("utf-8"), hashlib.sha256
-            ).hexdigest()[:12],
+            "sender_hash": contact_policy.hash_jid(msg.sender or "")[:12],
         },
     )
     return False

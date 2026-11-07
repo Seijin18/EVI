@@ -27,10 +27,10 @@
   - Files: `agent/services/chat_commands.py`, `agent/services/telegram_handler.py`, `agent/services/help_text.py`, `tests/unit/test_policy_chat_commands.py`, `tests/unit/test_telegram_handler.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_policy_chat_commands.py tests/unit/test_policy_commands.py tests/unit/test_chat_commands.py tests/unit/test_telegram_handler.py -q`
 
-- [ ] 2.3 Apagar dados do contato bloqueado (`purge`: diretório do contato, `wa_conversation_state`, `pending_commitments`, `awaiting_dismissed`, vereditos; aliases incluídos) só com ✅
+- [x] 2.3 Apagar dados do contato bloqueado (`purge`: diretório do contato, `wa_conversation_state`, `pending_commitments`, `awaiting_dismissed`, vereditos; aliases incluídos) só com ✅
   - SCN-POL-06
-  - Files: `agent/services/contact_policy.py`, `agent/services/contact_filesystem.py`, `agent/db.py`, `tests/unit/test_contact_policy.py`
-  - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_contact_policy.py -q`
+  - Files: `agent/services/contact_policy.py`, `agent/db.py`, `agent/services/telegram_handler.py`, `tests/unit/test_policy_purge.py`, `tests/unit/test_db.py` (as-built também tocou `agent/services/contact_filesystem.py`, `commitment_replay.py`, `whatsapp_backfill.py`, `main.py`)
+  - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_contact_policy.py tests/unit/test_policy_purge.py -q` e `DATABASE_URL=<PG efêmero> EVI_TEST_EPHEMERAL_DB=1 PYTHONPATH=agent python3 -m pytest tests/unit/test_db.py -q`
 
 ## 3. Operação, segurança e simulação
 

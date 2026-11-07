@@ -317,6 +317,8 @@ def merge_alias(lid: str, phone_jid: str) -> None:
 # Deterministic, no LLM. A policy only changes after a ✅ tap from the user's chat on
 # a pending change created here; ids are single-use and expire.
 
+PURGE_ACTION = "purge"  # not in ACTIONS: only ever created by purge_confirmation()
+
 ACTIONS: Dict[str, Dict[str, Any]] = {
     # action -> field changed, new value, confirmation question, past-tense result
     "ingest_off": {"field": "ingest", "value": False, "ask": "Parar de ler", "done": "parei de ler"},
@@ -362,9 +364,10 @@ class PendingPolicyChange:
 
 @dataclass
 class ApplyResult:
-    status: str  # "applied" | "cancelled" | "expired" | "unknown" | "error"
+    status: str  # "applied" | "partial" | "refused" | "cancelled" | "expired" | "unknown" | "error"
     text: str
     pending: PendingPolicyChange | None = None
+    purge: "PurgeResult | None" = None  # set when an accepted ``purge`` ran (status applied|partial)
 
 
 _pending: Dict[str, PendingPolicyChange] = {}
@@ -612,6 +615,35 @@ def apply_confirmation(pid: str, accept: bool, chat_id: Any) -> ApplyResult:
             return ApplyResult("expired", "Expirou — peça de novo.", p)
     if not accept:
         return ApplyResult("cancelled", "Cancelado, nada mudou.", p)
+    if p.action == PURGE_ACTION:
+        who = _display(_cand(p.jid, p.label))
+        try:
+            still_blocked = not any(ingest_allowed(j) for j in dict.fromkeys((p.jid, _canon(p.jid))))
+        except Exception as exc:  # noqa: BLE001
+            soft_fail("contact_policy.purge_recheck", exc)
+            still_blocked = False
+        if not still_blocked:
+            return ApplyResult("refused", f"{who} voltou a ser lido; nada foi apagado.", p)
+        try:
+            pr = purge(p.jid)
+        except Exception as exc:  # noqa: BLE001
+            soft_fail("contact_policy.purge", exc)
+            return ApplyResult("error", "Não consegui apagar agora; nada foi apagado.", p)
+        n = sum(pr.counts.values())
+        if pr.dir_failures or pr.memory_off:
+            why = "a memória de contatos está desligada" if pr.memory_off else (
+                f"falhou em {pr.dir_failures} diretório(s)")
+            text = (f"Apaguei os registros do banco ({n}) de {who}; NÃO consegui apagar a "
+                    f"timeline/perfil: {why}.")
+            if pr.dirs_removed:
+                text += f" Diretórios removidos: {pr.dirs_removed}."
+            status = "partial"
+        else:
+            text = f"Apaguei {n + pr.dirs_removed} itens de {who} (timeline, perfil, pendências)."
+            status = "applied"
+        if pr.graph_note:
+            text += " O grafo (Neo4j) não foi limpo: limpeza manual pendente."
+        return ApplyResult(status, text, p, pr)
     spec = ACTIONS[p.action]
     try:
         set_policy(p.jid, by="telegram", label=p.label or None, **{spec["field"]: spec["value"]})
@@ -619,3 +651,184 @@ def apply_confirmation(pid: str, accept: bool, chat_id: Any) -> ApplyResult:
         soft_fail("contact_policy.apply_confirmation", exc)
         return ApplyResult("error", "Não consegui salvar agora; nada mudou.", p)
     return ApplyResult("applied", f"Feito: {spec['done']} {_display(_cand(p.jid, p.label))}.", p)
+
+
+# --- Purge of a blocked contact's stored data (SCN-POL-06) ---------------------------
+# Irreversible. Only offered as the follow-up of a CONFIRMED ``ingest_off`` (the Telegram
+# callback calls ``purge_confirmation``); never created from text or by the LLM.
+
+
+@dataclass
+class PurgeResult:
+    counts: Dict[str, int] = field(default_factory=dict)
+    dirs_removed: int = 0
+    dir_failures: int = 0  # directories that could not be removed (partial purge)
+    memory_off: bool = False  # contact memory disabled: the timeline/profile were not touched
+    graph_note: bool = False  # Neo4j is active: that data needs manual cleanup
+
+
+def purge_confirmation(pending: PendingPolicyChange) -> PolicyReply | None:
+    """Follow-up question after an applied ``ingest_off`` (new single-use pending, same chat)."""
+    if pending.action != "ingest_off" or pending.kind == "group" or _is_control(pending.jid):
+        return None
+    now = time.monotonic()
+    pid = secrets.token_urlsafe(6)
+    with _lock:
+        _prune(now)
+        if len(_pending) >= _MAX_PENDING:
+            _pending.pop(next(iter(_pending)))
+        _pending[pid] = PendingPolicyChange(
+            pid, PURGE_ACTION, pending.jid, pending.label, pending.kind, pending.chat_id, now + _PENDING_TTL_S
+        )
+    name = _safe_name(pending.label) if pending.label and pending.label != pending.jid else _display(_cand(pending.jid, ""))
+    text = f"Apagar o que já guardei de {name}? (timeline, perfil, pendências) Não dá para desfazer."
+    keyboard = {"inline_keyboard": [[
+        {"text": "✅", "callback_data": f"{CALLBACK_PREFIX}y:{pid}"},
+        {"text": "✖", "callback_data": f"{CALLBACK_PREFIX}n:{pid}"},
+    ]]}
+    return PolicyReply(text, keyboard)
+
+
+def _contact_jids(jid: str) -> List[str]:
+    """Every JID of the same contact: raw, canonical phone and each ``@lid`` aliased to it.
+    A group is only itself."""
+    if _kind(jid) == "group":
+        return [jid]
+    import db
+
+    canon = _canon(jid)
+    out = [jid, canon]
+    try:
+        out += db.list_lids_for_phone(canon)
+    except Exception as exc:  # noqa: BLE001
+        soft_fail("contact_policy.purge_aliases", exc)
+    return list(dict.fromkeys(j for j in out if j))
+
+
+def _remove_contact_dirs(jids: List[str]) -> tuple[int, int, bool]:
+    """rmtree each JID's directory, only if it is a real directory directly inside
+    memory_root()/contacts (never the root itself, never through a symlink). A failure on
+    one directory does not stop the others. Returns (removed, failures, memory_off)."""
+    import shutil
+
+    from services import contact_filesystem as cf
+
+    if not cf.memory_enabled():
+        return 0, 0, True
+    root = (cf.memory_root() / "contacts").resolve()
+    removed = failures = 0
+    for j in jids:
+        try:
+            name = cf.sanitize_jid(j)
+            if name in ("", ".", ".."):
+                continue
+            d = root / name
+            if d.is_symlink() or not d.is_dir():
+                continue
+            if d.resolve().parent != root:
+                continue
+            shutil.rmtree(d)
+            removed += 1
+        except Exception as exc:  # noqa: BLE001
+            failures += 1
+            soft_fail("contact_policy.purge_dir", exc)
+    return removed, failures, False
+
+
+_HASH_RANDOM = os.urandom(32)
+
+
+def hash_jid(jid: str) -> str:
+    """Keyed hash (hex) of a JID for text-free traces: EVI_API_KEY, else a per-process key."""
+    import hashlib
+    import hmac
+
+    key = os.getenv("EVI_API_KEY", "")
+    return hmac.new(key.encode("utf-8") if key else _HASH_RANDOM, (jid or "").encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _trace_purge(jid: str, counts: Dict[str, int], dirs_removed: int, dir_failures: int = 0) -> None:
+    """Text-free ``purge`` event in the webhook trace: counts and a hash of the JID only."""
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    from services.log_retention import append_jsonl
+
+    log_path = Path(os.getenv("EVI_LOG_DIR", "/tmp/evi-logs")) / "evolution_webhook.jsonl"
+    append_jsonl(log_path, {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "step": "purge",
+        "jid_hash": hash_jid(jid)[:16],
+        "counts": counts,
+        "dirs_removed": dirs_removed,
+        "dir_failures": dir_failures,
+    })
+
+
+def purged_at(jid: str):
+    """Latest ``purged_at`` over the contact's policy rows (raw, canonical, aliases), or None.
+    Webhook-log replays skip entries at or before it. Never raises."""
+    try:
+        import db
+
+        stamps = [r["purged_at"] for r in (db.get_contact_policy(j) for j in _contact_jids(jid))
+                  if r and r.get("purged_at")]
+        return max(stamps) if stamps else None
+    except Exception as exc:  # noqa: BLE001
+        soft_fail("contact_policy.purged_at", exc)
+        return None
+
+
+def covered_by_purge(row_ts: Any, purged: Any) -> bool:
+    """True when a log entry (``row_ts`` ISO text) is at or before ``purged`` (or has no usable
+    timestamp while a purge exists). ``purged`` None means never purged."""
+    if purged is None:
+        return False
+    from datetime import datetime, timezone
+
+    try:
+        dt = datetime.fromisoformat(str(row_ts or "").replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt <= purged
+
+
+def _is_control_family(jids: List[str]) -> bool:
+    from services.whatsapp_control import parse_control_jids
+
+    ctrl = set(parse_control_jids())
+    ctrl |= {_canon(c) for c in list(ctrl)}
+    return any(j in ctrl or _canon(j) in ctrl for j in jids)
+
+
+def purge(jid: str) -> PurgeResult:
+    """Delete what is stored about a contact: its directory (timeline, profile) and its rows in
+    wa_conversation_state (judge verdicts included), pending_commitments and awaiting_dismissed,
+    for the contact's every JID (aliases). The policy row stays (stamped ``purged_at``). Refuses
+    the control chat, also through an alias. DB first: if it fails nothing is deleted. A
+    directory failure is reported (``dir_failures``), never hidden. Neo4j is not touched."""
+    import db
+
+    if not jid:
+        raise ValueError("purge refused: empty jid")
+    jids = _contact_jids(jid)
+    if _is_control_family(jids + [jid]):
+        raise ValueError("purge refused: control chat")
+    db.init_db()
+    canon = _canon(jid)
+    counts = db.purge_contact_rows(jids, canon, _kind(canon))
+    dirs_removed, failures, memory_off = _remove_contact_dirs(jids)
+    graph = False
+    try:
+        from services.graph_sync import graph_enabled
+
+        graph = graph_enabled()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        _trace_purge(canon, counts, dirs_removed, failures)
+    except Exception as exc:  # noqa: BLE001
+        soft_fail("contact_policy.purge_trace", exc)
+    return PurgeResult(dict(counts), dirs_removed, failures, memory_off, graph)
