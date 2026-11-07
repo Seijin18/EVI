@@ -1,0 +1,516 @@
+#!/usr/bin/env python3
+"""Backup cifrado (GPG, chave publica) do estado do EVI: bancos, memoria de contatos, workspace, .env.
+
+  ./scripts/evi-backup              faz o backup diario + retencao 7 diarios / 4 semanais
+  ./scripts/evi-backup --dry-run    imprime o plano sem executar nem escrever nada
+  ./scripts/evi-backup --verify     (task 2.1) ainda nao implementado
+
+Roda no host, fora do EVI. Nenhum dump em texto puro toca o disco (pg_dump | gpg).
+Le do ambiente/.env SO as chaves listadas em ENV_KEYS e nunca imprime valores.
+Estado em ~/.local/state/evi/backup.json (XDG_STATE_HOME).
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+FORMAT_VERSION = 1
+MIN_FREE_BYTES = 2 * 1024**3
+KEEP_DAILY = 7
+KEEP_WEEKLY = 4
+PARTIAL_MAX_AGE = timedelta(hours=24)
+NAME_RE = re.compile(r"^\d{8}-\d{6}$")
+PARTIAL_RE = re.compile(r"^(\d{8}-\d{6})\.partial$")
+NAME_FMT = "%Y%m%d-%H%M%S"
+ENV_KEYS = (
+    "EVI_BACKUP_GPG_RECIPIENT",
+    "EVI_BACKUP_DIR",
+    "EVI_BACKUP_EXTRA_DIR",
+    "POSTGRES_DB",
+    "POSTGRES_USER",
+    "XDG_STATE_HOME",
+    "EVI_BACKUP_TIMEOUT",
+)
+WINDMILL_DB = "windmill"
+DB_RE = re.compile(r"^[A-Za-z0-9_]+$")
+DEFAULT_TIMEOUT = 1800  # s, por estagio de pipeline / rsync (EVI_BACKUP_TIMEOUT)
+QUERY_TIMEOUT = 60
+AGENT_TABLES = (
+    "messages", "pending_commitments", "turn_log", "wa_conversation_state",
+    "whatsapp_contacts", "wa_jid_alias", "contact_policy", "reminders",
+    "scheduled_tasks", "briefing_log",
+)
+EVOLUTION_TABLES = ("Message", "Contact", "Instance", "Session")
+# O tar roda DENTRO do agent-api (root le tudo; no host ha arquivos root:root 600).
+# Pontos de montagem conforme docker-compose.yml (agent-api.volumes):
+#   ./data/contact_memory -> /data/contact_memory ; ./EVI_WORKSPACE -> /workspace
+CONTAINER_TARS = (
+    ("contact_memory.tar.gpg", "/data", "contact_memory"),
+    ("workspace.tar.gpg", "/workspace", "."),
+)
+HOST_TARS = (  # so com --host-tar explicito
+    ("contact_memory.tar.gpg", "data/contact_memory", "."),
+    ("workspace.tar.gpg", "EVI_WORKSPACE", "."),
+)
+TAR_ERR_RE = re.compile(r"Cannot open|Permission denied|Cannot stat|Cannot read", re.I)
+COUNTS_SEMANTICS = ("restored row count of each table must lie in [counts_before, counts_after]: "
+                    "dumps run while the stack is live, rows may be added between the two snapshots")
+
+
+class BackupError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------- config
+
+def load_config(environ: dict, root: Path) -> dict:
+    """Ambiente tem precedencia; .env do repo so fornece as chaves de ENV_KEYS."""
+    cfg = {k: environ[k] for k in ENV_KEYS if environ.get(k)}
+    envfile = root / ".env"
+    if envfile.is_file():
+        try:
+            for line in envfile.read_text(errors="replace").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, _, v = line.partition("=")
+                k = k.strip()
+                if k in ENV_KEYS and k not in cfg:
+                    v = v.strip().strip('"').strip("'")
+                    if v:
+                        cfg[k] = v
+        except OSError:
+            pass
+    return cfg
+
+
+def _int(v, default: int) -> int:
+    try:
+        n = int(v)
+        return n if n > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def resolve(cfg: dict, root: Path) -> dict:
+    d = Path(cfg.get("EVI_BACKUP_DIR") or root / "data" / "backups" / "daily").expanduser()
+    if not d.is_absolute():
+        d = root / d
+    extra = cfg.get("EVI_BACKUP_EXTRA_DIR")
+    state_home = cfg.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return {
+        "recipient": cfg.get("EVI_BACKUP_GPG_RECIPIENT", "").strip(),
+        "dir": d,
+        "extra": Path(extra).expanduser() if extra else None,
+        "agent_db": cfg.get("POSTGRES_DB") or "evidb",
+        "timeout": _int(cfg.get("EVI_BACKUP_TIMEOUT"), DEFAULT_TIMEOUT),
+        "state_file": Path(state_home) / "evi" / "backup.json",
+    }
+
+
+# --------------------------------------------------------------------------- retention
+
+def _parse(name: str) -> datetime:
+    return datetime.strptime(name, NAME_FMT)
+
+
+def retention_split(names: list[str]) -> tuple[list[str], list[str]]:
+    """(keep, delete) sobre nomes YYYYMMDD-HHMMSS; outros nomes sao ignorados (nunca apagados)."""
+    valid = sorted((n for n in names if NAME_RE.match(n)), reverse=True)
+    keep = set(valid[:KEEP_DAILY])
+    weeks: dict[tuple[int, int], str] = {}
+    for n in valid[KEEP_DAILY:]:
+        iso = _parse(n).isocalendar()
+        weeks.setdefault((iso[0], iso[1]), n)  # ordem desc: primeiro = mais recente da semana
+    for key in sorted(weeks, reverse=True)[:KEEP_WEEKLY]:
+        keep.add(weeks[key])
+    if valid:
+        keep.add(valid[0])  # nunca apaga o unico/mais recente
+    return sorted(keep, reverse=True), [n for n in valid if n not in keep]
+
+
+def apply_retention(base: Path) -> list[str]:
+    if not base.is_dir():
+        return []
+    _, doomed = retention_split([p.name for p in base.iterdir() if p.is_dir()])
+    for n in doomed:
+        shutil.rmtree(base / n, ignore_errors=True)
+    return doomed
+
+
+def stale_partials(base: Path, now: datetime) -> list[str]:
+    out = []
+    if not base.is_dir():
+        return out
+    for p in base.iterdir():
+        m = PARTIAL_RE.match(p.name)
+        if m and p.is_dir() and now - _parse(m.group(1)) > PARTIAL_MAX_AGE:
+            out.append(p.name)
+    return out
+
+
+# --------------------------------------------------------------------------- I/O
+
+class Runner:
+    """Executa processos reais. Nos testes e substituido por um falso."""
+
+    def pipeline(self, cmds: list[list[str]], cwd: Path | None = None,
+                 timeout: float = DEFAULT_TIMEOUT) -> tuple[list[int], str]:
+        """Encadeia cmds com pipes (o ultimo, gpg, escreve em arquivo via -o). Retorna (rcs, stderr).
+
+        Estouro de timeout ou falha ao iniciar um estagio mata o pipeline inteiro."""
+        err = tempfile.TemporaryFile()
+        procs: list[subprocess.Popen] = []
+        prev = None
+        deadline = time.monotonic() + timeout
+        try:
+            for k, c in enumerate(cmds):
+                last = k == len(cmds) - 1
+                p = subprocess.Popen(c, stdin=prev, stdout=subprocess.DEVNULL if last else subprocess.PIPE,
+                                     stderr=err, cwd=cwd)
+                procs.append(p)
+                if prev is not None:
+                    prev.close()
+                prev = p.stdout
+            rcs = []
+            for p in procs:
+                try:
+                    rcs.append(p.wait(timeout=max(0.0, deadline - time.monotonic())))
+                except subprocess.TimeoutExpired:
+                    raise BackupError(f"timeout de {timeout:.0f}s em {Path(cmds[procs.index(p)][0]).name}") from None
+            err.seek(0)
+            return rcs, err.read().decode(errors="replace")
+        finally:
+            if prev is not None:
+                try:
+                    prev.close()
+                except OSError:
+                    pass
+            for p in procs:
+                if p.poll() is None:
+                    p.kill()
+                p.wait()
+            err.close()
+
+    def output(self, cmd: list[str], timeout: float = QUERY_TIMEOUT) -> tuple[int, str]:
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return 124, ""
+        return r.returncode, r.stdout
+
+    def run(self, cmd: list[str], timeout: float = DEFAULT_TIMEOUT) -> int:
+        try:
+            return subprocess.run(cmd, capture_output=True, timeout=timeout).returncode
+        except subprocess.TimeoutExpired:
+            return 124
+
+
+class IO:
+    def __init__(self, runner=None, now=None, free_bytes=None, root: Path = ROOT):
+        self.runner = runner or Runner()
+        self.now = now or datetime.now
+        self.free_bytes = free_bytes or (lambda p: shutil.disk_usage(p).free)
+        self.root = root
+
+
+# --------------------------------------------------------------------------- state
+
+def read_state(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def write_state(path: Path, update: dict) -> bool:
+    """Escrita atomica (mkstemp + replace). Falha de escrita vira aviso, nunca traceback."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(path.parent, 0o700)
+        state = {"last_ok": None, "last_error": None, "last_size": None, "last_dir": None,
+                 "extra_ok": None, "verify_ok": None, "verify_at": None}
+        state.update(read_state(path))
+        state.update(update)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".backup.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(state, f, indent=2)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        return True
+    except OSError as e:
+        print(f"aviso: nao foi possivel gravar o estado ({type(e).__name__})", file=sys.stderr)
+        return False
+
+
+def acquire_lock(state_file: Path):
+    """flock nao bloqueante; retorna o fd aberto (segurar ate o fim) ou None se ocupado."""
+    state_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(state_file.parent / "backup.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+# --------------------------------------------------------------------------- backup
+
+def _compose(root: Path) -> list[str]:
+    return ["docker", "compose", "-f", str(root / "docker-compose.yml")]
+
+
+def _gpg(recipient: str, out: Path) -> list[str]:
+    return ["gpg", "--batch", "--yes", "--encrypt", "--recipient", recipient,
+            "--trust-model", "always", "-o", str(out)]
+
+
+def _pg(root: Path, script: str) -> list[str]:
+    return _compose(root) + ["exec", "-T", "postgres", "sh", "-c", script]
+
+
+def sha256_file(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def count_tables(io: IO, cfg: dict, warnings: list[str]) -> dict:
+    counts: dict = {}
+    for t in AGENT_TABLES + EVOLUTION_TABLES:
+        sql = f'select count(*) from \\"{t}\\"'
+        script = f'psql -Atc "{sql}" -U "$POSTGRES_USER" -d {cfg["agent_db"]}'
+        rc, out = io.runner.output(_pg(io.root, script), QUERY_TIMEOUT)
+        try:
+            counts[t] = int(out.strip()) if rc == 0 else None
+        except ValueError:
+            counts[t] = None
+        if counts[t] is None:
+            warnings.append(f"contagem indisponivel para a tabela {t}")
+    return counts
+
+
+def count_tar_entries(stderr: str) -> int:
+    """tar -v escreve uma linha por entrada em stderr; mensagens 'tar:' nao contam."""
+    return sum(1 for ln in stderr.splitlines() if ln.strip() and not ln.startswith("tar:"))
+
+
+def tar_jobs(io: IO, cfg: dict, r: str, part: Path) -> list[tuple[str, list[list[str]]]]:
+    jobs = []
+    if cfg.get("host_tar"):
+        for name, base, sub in HOST_TARS:
+            tar = ["tar", "-cvf", "-", "-C", str(io.root / base), sub]
+            jobs.append((name, [tar, _gpg(r, part / name)]))
+    else:
+        for name, base, sub in CONTAINER_TARS:
+            tar = _compose(io.root) + ["exec", "-T", "agent-api", "tar", "-C", base, "-cvf", "-", sub]
+            jobs.append((name, [tar, _gpg(r, part / name)]))
+    return jobs
+
+
+def check_agent_api(io: IO) -> None:
+    rc, out = io.runner.output(_compose(io.root) + ["ps", "-q", "--status", "running", "agent-api"], QUERY_TIMEOUT)
+    if rc != 0 or not out.strip():
+        raise BackupError("container agent-api nao esta rodando: o tar de contact_memory/EVI_WORKSPACE "
+                          "precisa dele (root le tudo); suba a stack ou use --host-tar")
+
+
+def build_files(io: IO, cfg: dict, part: Path, tar_counts: dict) -> list[str]:
+    r, t = cfg["recipient"], cfg["timeout"]
+    jobs: list[tuple[str, list[list[str]], bool]] = []
+    for db in cfg["databases"]:
+        name = f"{db}.dump.gpg"
+        jobs.append((name, [_pg(io.root, f'pg_dump -Fc -U "$POSTGRES_USER" {db}'), _gpg(r, part / name)], False))
+    jobs.append(("globals.sql.gpg",
+                 [_pg(io.root, 'pg_dumpall --globals-only -U "$POSTGRES_USER"'), _gpg(r, part / "globals.sql.gpg")], False))
+    if not cfg.get("host_tar"):
+        check_agent_api(io)
+    jobs += [(n, c, True) for n, c in tar_jobs(io, cfg, r, part)]
+    jobs.append(("env.gpg", [["cat", str(io.root / ".env")], _gpg(r, part / "env.gpg")], False))
+    names = []
+    for name, cmds, is_tar in jobs:
+        rcs, err = io.runner.pipeline(cmds, cwd=io.root, timeout=t)
+        if any(rcs):
+            tail = (err.strip().splitlines() or [""])[-1][:200]
+            raise BackupError(f"falha ao gerar {name} (rc={rcs}): {tail}")
+        if is_tar:
+            bad = [ln for ln in err.splitlines() if TAR_ERR_RE.search(ln)]
+            if bad:
+                raise BackupError(f"falha ao gerar {name}: arquivo ilegivel ({bad[0][:160]})")
+            tar_counts[name] = count_tar_entries(err)
+        names.append(name)
+    return names
+
+
+def run_backup(cfg: dict, io: IO) -> int:
+    base, state_file, r = cfg["dir"], cfg["state_file"], cfg["recipient"]
+    os.umask(0o077)
+    cfg.setdefault("timeout", DEFAULT_TIMEOUT)
+    lock = acquire_lock(state_file)
+    if lock is None:
+        print("erro: outro backup em andamento", file=sys.stderr)
+        return 4
+    try:
+        return _run_locked(cfg, io, base, state_file, r)
+    finally:
+        os.close(lock)
+
+
+def _run_locked(cfg: dict, io: IO, base: Path, state_file: Path, r: str) -> int:
+    now = io.now()
+    if not r:
+        msg = "EVI_BACKUP_GPG_RECIPIENT nao definido: recusando (sem chave publica nao ha backup cifrado)"
+        write_state(state_file, {"last_error": msg})
+        print(f"erro: {msg}", file=sys.stderr)
+        return 2
+    cfg["databases"] = (cfg["agent_db"], WINDMILL_DB)
+    if not all(DB_RE.match(d) for d in cfg["databases"]):
+        msg = "nome de banco invalido em POSTGRES_DB (so letras, digitos e _)"
+        write_state(state_file, {"last_error": msg})
+        print(f"erro: {msg}", file=sys.stderr)
+        return 2
+    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    free = io.free_bytes(base)
+    if free < MIN_FREE_BYTES:
+        msg = f"espaco livre insuficiente ({free / 1024**3:.1f} GB < 2 GB)"
+        write_state(state_file, {"last_error": msg})
+        print(f"erro: {msg}; nada foi apagado", file=sys.stderr)
+        return 3
+    for n in stale_partials(base, now):
+        shutil.rmtree(base / n, ignore_errors=True)
+    final = base / now.strftime(NAME_FMT)
+    part = base / (final.name + ".partial")
+    warnings: list[str] = []
+    try:
+        part.mkdir(mode=0o700)
+        os.chmod(part, 0o700)
+        counts_before = count_tables(io, cfg, warnings)
+        tar_counts: dict = {}
+        names = build_files(io, cfg, part, tar_counts)
+        counts_after = count_tables(io, cfg, warnings)
+        files = []
+        for n in names:
+            os.chmod(part / n, 0o600)
+            f = {"name": n, "bytes": (part / n).stat().st_size, "sha256": sha256_file(part / n)}
+            if n in tar_counts:
+                f["tar_entries"] = tar_counts[n]
+            files.append(f)
+        manifest = {"format_version": FORMAT_VERSION, "created_at": now.isoformat(timespec="seconds"),
+                    "recipient": r, "databases": list(cfg["databases"]), "files": files,
+                    "counts_before": counts_before, "counts_after": counts_after,
+                    "counts_semantics": COUNTS_SEMANTICS}
+        mf = part / "MANIFEST.json"
+        mf.write_text(json.dumps(manifest, indent=2))
+        os.chmod(mf, 0o600)
+        size = sum(p.stat().st_size for p in part.iterdir())
+        os.rename(part, final)
+    except (BackupError, OSError) as e:
+        shutil.rmtree(part, ignore_errors=True)
+        msg = str(e) if isinstance(e, BackupError) else f"erro de E/S: {type(e).__name__}"
+        write_state(state_file, {"last_error": msg})
+        print(f"erro: {msg}", file=sys.stderr)
+        return 1
+    for w in warnings:
+        print(f"aviso: {w}", file=sys.stderr)
+    # sucesso local: so agora a retencao pode apagar
+    removed = apply_retention(base)
+    extra_ok = None
+    if cfg["extra"] is not None:
+        extra_ok = sync_extra(io, cfg["extra"], final, cfg["timeout"])
+    write_state(state_file, {"last_ok": now.isoformat(timespec="seconds"), "last_error": None,
+                             "last_size": size, "last_dir": str(final), "extra_ok": extra_ok})
+    print(f"ok: {final} ({size / 1024**2:.1f} MB), {len(removed)} backup(s) antigo(s) removido(s)")
+    return 0
+
+
+def sync_extra(io: IO, extra: Path, src: Path, timeout: float = DEFAULT_TIMEOUT) -> bool:
+    """O destino precisa JA existir e ser gravavel (nao e criado: desmontado = ausente)."""
+    if not (extra.is_dir() and os.access(extra, os.W_OK | os.X_OK)):
+        print("aviso: EVI_BACKUP_EXTRA_DIR ausente ou nao gravavel (desmontado?); copia extra pulada", file=sys.stderr)
+        return False
+    tmp = extra / (src.name + ".partial")
+    try:
+        for n in stale_partials(extra, io.now()):
+            shutil.rmtree(extra / n, ignore_errors=True)
+        rc = io.runner.run(["rsync", "-a", "--delete-after", f"{src}/", f"{tmp}/"], timeout)
+        if rc == 0:
+            os.rename(tmp, extra / src.name)
+    except OSError:
+        rc = 1
+    if rc != 0:
+        shutil.rmtree(tmp, ignore_errors=True)
+        print("aviso: rsync para EVI_BACKUP_EXTRA_DIR falhou", file=sys.stderr)
+        return False
+    apply_retention(extra)
+    return True
+
+
+def dry_run(cfg: dict, io: IO) -> int:
+    base = cfg["dir"]
+    existing = [p.name for p in base.iterdir() if p.is_dir()] if base.is_dir() else []
+    keep, doomed = retention_split(existing + [io.now().strftime(NAME_FMT)])
+    probe = base
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    print("evi-backup --dry-run (nada sera executado nem escrito)")
+    print(f"  destinatario GPG : {cfg['recipient'] or '(NAO DEFINIDO: a execucao recusaria)'}")
+    print(f"  destino          : {base}/{io.now().strftime(NAME_FMT)}")
+    print(f"  segundo destino  : {cfg['extra'] or '(nenhum)'}")
+    print(f"  bancos           : {cfg['agent_db']}, {WINDMILL_DB} + globals")
+    print(f"  arquivos         : {', '.join(f'{b}/{s_}' for _, b, s_ in (HOST_TARS if cfg.get('host_tar') else CONTAINER_TARS))}"
+          f" ({'host' if cfg.get('host_tar') else 'dentro do agent-api'}), .env")
+    print(f"  tabelas contadas : {', '.join(AGENT_TABLES + EVOLUTION_TABLES)}")
+    print(f"  retencao         : {KEEP_DAILY} diarios + {KEEP_WEEKLY} semanais; apagaria {len(doomed)} apos sucesso")
+    print(f"  espaco livre     : {io.free_bytes(probe) / 1024**3:.1f} GB (minimo 2 GB)")
+    return 0
+
+
+# --------------------------------------------------------------------------- cli
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="evi-backup", description="Backup cifrado do estado do EVI.")
+    p.add_argument("--dry-run", action="store_true", help="imprime o plano sem executar")
+    p.add_argument("--host-tar", action="store_true",
+                   help="tar de contact_memory/EVI_WORKSPACE no host (falha em arquivo ilegivel) em vez do agent-api")
+    p.add_argument("--verify", action="store_true", help="(nao implementado ainda)")
+    p.add_argument("--verify-key", metavar="ARQUIVO", help="(nao implementado ainda)")
+    return p
+
+
+def main(argv: list[str] | None = None, io: IO | None = None, environ: dict | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    io = io or IO()
+    if args.verify or args.verify_key:
+        print("erro: --verify/--verify-key ainda nao implementado", file=sys.stderr)
+        return 2
+    cfg = resolve(load_config(os.environ if environ is None else environ, io.root), io.root)
+    cfg["host_tar"] = args.host_tar
+    if args.dry_run:
+        return dry_run(cfg, io)
+    return run_backup(cfg, io)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

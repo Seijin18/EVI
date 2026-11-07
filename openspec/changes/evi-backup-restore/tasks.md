@@ -1,11 +1,11 @@
 ## 1. Backup
 
-- [ ] 1.1 `scripts/evi-backup`: dumps (`evidb`, `windmill`, globals), tar de `contact_memory` e `EVI_WORKSPACE`, `.env`, cifra GPG em pipeline, manifesto, `.partial` → rename, `--dry-run`, estado em `backup.json`
+- [x] 1.1 `scripts/evi-backup`: dumps (`evidb`, `windmill`, globals), tar de `contact_memory` e `EVI_WORKSPACE`, `.env`, cifra GPG em pipeline, manifesto, `.partial` → rename, `--dry-run`, estado em `backup.json`
   - SCN-BKP-01
   - Files: `scripts/evi-backup`, `tests/unit/test_backup.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_backup.py -q`
 
-- [ ] 1.2 Retenção 7 diários + 4 semanais, recusa sem destinatário ou com < 2 GB livres, segundo destino opcional (`EVI_BACKUP_EXTRA_DIR`)
+- [x] 1.2 Retenção 7 diários + 4 semanais, recusa sem destinatário ou com < 2 GB livres, segundo destino opcional (`EVI_BACKUP_EXTRA_DIR`)
   - SCN-BKP-02
   - Files: `scripts/evi-backup`, `tests/unit/test_backup.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_backup.py -q`
