@@ -1,10 +1,10 @@
 ## 1. Busca local (módulo puro)
 
-- [ ] 1.1 `conversation_search.split_speaker` + `search_entries` (fold, só no corpo, todas as palavras, mais recentes primeiro, contexto ±1 sem repetir, `total_matches`/`scanned`, termo < 2 caracteres recusado)
+- [x] 1.1 `conversation_search.split_speaker` + `search_entries` (fold, só no corpo, todas as palavras, mais recentes primeiro, contexto ±1 sem repetir, `total_matches`/`scanned`, termo < 2 caracteres recusado)
   - SCN-CSR-02, SCN-CSR-03
   - Files: `agent/services/conversation_search.py`, `tests/unit/test_conversation_search.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_contact_filesystem.py tests/unit/test_conversation_search.py -q`
-- [ ] 1.2 `format_result`: `dd/mm HH:MM` no fuso do EVI, `você:`/rótulo, trecho de 240 centrado no termo e contexto de 120, `wrap_external` em todo texto de terceiros, teto de 3000 caracteres cortando acertos inteiros + "mostrando N de M"
+- [x] 1.2 `format_result`: `dd/mm HH:MM` no fuso do EVI, `você:`/rótulo, trecho de 240 centrado no termo e contexto de 120, `wrap_external` em todo texto de terceiros, teto de 3000 caracteres cortando acertos inteiros + "mostrando N de M"
   - SCN-CSR-05
   - Files: `agent/services/conversation_search.py`, `tests/unit/test_conversation_search.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_untrusted.py tests/unit/test_conversation_search.py -q`
