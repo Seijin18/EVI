@@ -236,3 +236,34 @@ def test_input_kind_column_persists_in_postgres():
     with db._conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT user_text, input_kind FROM turn_log WHERE session_id=%s ORDER BY id", (sid,))
         assert cur.fetchall() == [("a", "voice"), ("b", "text")]
+
+
+def test_shadow_validation_flags_are_stored_and_reply_unchanged(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+    monkeypatch.delenv("EVI_ANSWER_VALIDATION", raising=False)
+    reply = "Pronto, agendei o dentista para sexta"
+    app_state.graph = _graph([], final=reply)
+    with patch("db.insert_turn") as insert:
+        out = _run()
+    assert out["response"] == reply
+    assert insert.call_args.kwargs["validation"] == [{"kind": "action_without_tool"}]
+    assert insert.call_args.kwargs["reply_text"] == reply
+
+
+def test_validation_failure_does_not_change_reply_or_block_record(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+    app_state.graph = _graph([], final="Agendei.")
+    with patch("db.insert_turn") as insert, patch(
+        "services.answer_validation.check", side_effect=RuntimeError("boom")
+    ):
+        out = _run()
+    assert out["response"] == "Agendei."
+    assert insert.call_args.kwargs["validation"] is None
+
+
+def test_record_turn_returns_row_id(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+    with patch("db.insert_turn", return_value=42):
+        assert turn_log.record_turn(
+            None, session_id="s", channel="api", user_text="u", reply_text="r", latency_ms=1
+        ) == 42

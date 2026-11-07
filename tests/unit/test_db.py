@@ -1550,3 +1550,23 @@ def test_upsert_concurrent_number_taken_becomes_dup_of(monkeypatch):
     db.upsert_whatsapp_contact(second, whatsapp_label="B")
     row = db.get_whatsapp_contact(second)
     assert row["phone_e164"] is None and row["dup_of"] == first
+
+
+def test_turn_log_validation_judge_columns_idempotent_and_stored():
+    import json
+
+    import db
+
+    db.reset_db_init_for_tests()
+    db.init_db()
+    db.reset_db_init_for_tests()
+    db.init_db()
+    sid = f"test-{uuid.uuid4().hex[:8]}"
+    tid = db.insert_turn(
+        session_id=sid, channel="api", user_text="oi", validation=[{"kind": "unsourced_date"}]
+    )
+    with db._conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT validation, judge FROM turn_log WHERE id = %s", (tid,))
+        validation, judge = cur.fetchone()
+    assert validation == [{"kind": "unsourced_date"}] and judge is None
+    assert "reply" not in json.dumps(validation)

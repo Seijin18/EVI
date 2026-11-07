@@ -101,11 +101,15 @@ def _request_confirmation(ids: list[str], subjects: list[str], query: str = "") 
     if not sid or seq is None:
         return "Não posso apagar e-mails fora de uma conversa com o usuário."
     if not write_guard.has_delete_intent(current_user_text()):
+        write_guard.record_refusal("delete_emails")
         return write_guard.NO_INTENT_MESSAGE
     token = write_guard.create_pending(sid, ids, seq, query)
     if not token:
+        write_guard.record_refusal("delete_emails", "not_staged")
         return "Não consegui registrar o pedido de exclusão; nada foi apagado."
     n = len(ids)
+    # Only queued: nothing is deleted until the user confirms in the next message.
+    write_guard.record_refusal("delete_emails", "needs_confirmation")
     turn_log.note_pending_created(n, [s for s in subjects if s])
     return (
         f"Vou mover {n} e-mail(s) para a lixeira{_preview_text(subjects, n)}. "
@@ -135,6 +139,7 @@ def _confirm_and_delete(confirm_token: str) -> str:
         current_session_id(), confirm_token, current_user_text(), current_turn_seq()
     )
     if not chk.ok:
+        write_guard.record_refusal("delete_emails", "not_confirmed")
         return f"Exclusão NÃO executada: {chk.reason}."
     out = _execute_delete(chk.ids)
     write_guard.clear_pending(current_session_id() or "")

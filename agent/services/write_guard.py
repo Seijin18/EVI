@@ -241,6 +241,17 @@ NO_USER_REQUEST_MESSAGE = (
 )
 
 
+def record_refusal(tool_name: str, reason: str = "blocked") -> None:
+    """A write tool did not act (blocked, or only queued for confirmation): report
+    ok=False so the answer check never counts it as a finished action. No-op outside a turn."""
+    try:
+        from services.turn_log import record_tool_outcome
+
+        record_tool_outcome(tool_name, False, reason)
+    except Exception as exc:
+        soft_fail("write_guard.record_refusal", exc)
+
+
 def check_user_request(tool_name: str) -> str | None:
     """For creation tools that must come from the user's OWN words (reminders, scheduled
     tasks): refuse when a user-channel turn carries no user text of its own (a forwarded
@@ -248,10 +259,12 @@ def check_user_request(tool_name: str) -> str | None:
     callers, unit tests) is allowed, like check_write."""
     blocked = check_write(tool_name)
     if blocked:
+        record_refusal(tool_name)
         return blocked
     from services.turn_log import current_channel, current_user_text
 
     if current_channel() is not None and not current_user_text().strip():
+        record_refusal(tool_name)
         return NO_USER_REQUEST_MESSAGE
     return None
 
@@ -266,6 +279,7 @@ def guarded_write(fn):
     def wrapper(*args, **kwargs):
         blocked = check_write(fn.__name__)
         if blocked:
+            record_refusal(fn.__name__)
             return blocked
         return fn(*args, **kwargs)
 

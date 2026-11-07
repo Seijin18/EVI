@@ -1,11 +1,11 @@
 ## 1. Verificador de resposta
 
-- [ ] 1.1 `TurnCollector.on_tool_end` guarda a impressão digital da saída de cada tool (datas, horas, números ≥ 3 dígitos, ids), só em memória; `collector.evidence()` e `collector.write_ok()`
+- [x] 1.1 `TurnCollector.on_tool_end` guarda a impressão digital da saída de cada tool (datas, horas, números ≥ 3 dígitos, ids), só em memória; `collector.evidence()` e `collector.write_ok()`
   - SCN-VAL-01
   - Files: `agent/services/turn_log.py`, `tests/unit/test_turn_log.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_turn_log.py -q`
 
-- [ ] 1.2 `answer_validation.check` (ação sem tool de escrita ok; data/hora/número sem fonte) + colunas `turn_log.validation`/`judge` + gancho pós-resposta em `_chat_impl` no modo `shadow`; flag `EVI_ANSWER_VALIDATION`; soft-fail
+- [x] 1.2 `answer_validation.check` (ação sem tool de escrita ok; data/hora/número sem fonte) + colunas `turn_log.validation`/`judge` + gancho pós-resposta em `_chat_impl` no modo `shadow`; flag `EVI_ANSWER_VALIDATION`; soft-fail
   - SCN-VAL-01, SCN-VAL-02, SCN-VAL-03
   - Files: `agent/services/answer_validation.py`, `agent/services/turn_log.py`, `agent/main.py`, `agent/db.py`, `tests/unit/test_answer_validation.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_answer_validation.py tests/unit/test_chat_invoke.py tests/unit/test_db.py -q`

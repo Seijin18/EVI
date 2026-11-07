@@ -72,6 +72,9 @@ class TurnCollector(BaseCallbackHandler):
         # Set by delete_emails when it stages a deletion in this turn: main appends a
         # code-built preview to the reply (the model's text is not trusted to show it).
         self.pending_preview: dict[str, Any] | None = None
+        # Fingerprint (dates, times, numbers, ids) of every tool output of the turn.
+        # In memory only: tool output is never stored (evi-answer-validation).
+        self._evidence: dict[str, set[str]] = {"dates": set(), "times": set(), "numbers": set(), "ids": set()}
         self.llm_calls = 0
         self.tokens_in = 0
         self.tokens_out = 0
@@ -118,6 +121,14 @@ class TurnCollector(BaseCallbackHandler):
 
     def on_tool_end(self, output, *, run_id=None, **kwargs) -> None:
         self._finish_call(run_id, error=False)
+        try:
+            from services.answer_validation import fingerprint, merge
+
+            fp = fingerprint(str(getattr(output, "content", output) or ""))
+            with self._lock:
+                merge(self._evidence, fp)
+        except Exception as exc:
+            soft_fail("turn_log.on_tool_end.fingerprint", exc)
 
     def on_tool_error(self, error, *, run_id=None, **kwargs) -> None:
         self._finish_call(run_id, error=True)
@@ -126,6 +137,19 @@ class TurnCollector(BaseCallbackHandler):
     def close(self) -> None:
         """End of turn: drop any pending slow-tool ack timer."""
         self._slow_ack.cancel()
+
+    def evidence(self) -> dict[str, set[str]]:
+        """Union of the fingerprints of all tool outputs (dates, times, numbers, ids)."""
+        with self._lock:
+            return {k: set(v) for k, v in self._evidence.items()}
+
+    def write_ok(self) -> bool:
+        """A write tool ran in this turn and none of them failed (`ok=None` counts as
+        called: most write tools do not report an outcome)."""
+        from services.write_guard import WRITE_TOOLS
+
+        writes = [t for t in self.tools() if t["name"] in WRITE_TOOLS]
+        return bool(writes) and all(t["ok"] is not False for t in writes)
 
     def tools(self) -> list[dict[str, Any]]:
         """Tool calls in order, each merged with its Windmill outcome by name."""
@@ -254,8 +278,10 @@ def record_turn(
     latency_ms: int,
     error: str | None = None,
     is_test: bool = False,
-) -> None:
+    validation: list[dict[str, str]] | None = None,
+) -> int | None:
     """Persist one turn to `turn_log`. Never raises; no-op without DATABASE_URL.
+    Returns the row id (None when nothing was stored).
 
     `is_test` forces the flag (X-Evi-Test header); test-prefixed session ids are
     flagged regardless. Test turns never feed the Prometheus turn counter."""
@@ -289,11 +315,11 @@ def record_turn(
         except Exception as exc:
             soft_fail("turn_log.record_turn.briefing_reply", exc)
     if not os.getenv("DATABASE_URL"):
-        return
+        return None
     try:
         from db import insert_turn
 
-        insert_turn(
+        return insert_turn(
             session_id=session_id,
             channel=channel,
             user_text=user_text,
@@ -306,6 +332,8 @@ def record_turn(
             error=error,
             is_test=test,
             input_kind=(collector.input_kind if collector else "text"),
+            validation=validation,
         )
     except Exception as exc:
         soft_fail("turn_log.record_turn", exc)
+        return None

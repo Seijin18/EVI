@@ -160,6 +160,8 @@ def _run_migrations() -> None:
                 ALTER TABLE turn_log ADD COLUMN IF NOT EXISTS tokens_in INTEGER;
                 ALTER TABLE turn_log ADD COLUMN IF NOT EXISTS tokens_out INTEGER;
                 ALTER TABLE turn_log ADD COLUMN IF NOT EXISTS input_kind VARCHAR(8) NOT NULL DEFAULT 'text';
+                ALTER TABLE turn_log ADD COLUMN IF NOT EXISTS validation JSONB;
+                ALTER TABLE turn_log ADD COLUMN IF NOT EXISTS judge JSONB;
                 ALTER TABLE turn_log ADD COLUMN IF NOT EXISTS tg_message_id BIGINT;
                 CREATE INDEX IF NOT EXISTS turn_log_tg_message
                     ON turn_log (session_id, tg_message_id) WHERE tg_message_id IS NOT NULL;
@@ -1471,8 +1473,10 @@ def insert_turn(
     tokens_in: int | None = None,
     tokens_out: int | None = None,
     input_kind: str = "text",
+    validation: List[Dict[str, Any]] | None = None,
 ) -> int:
-    """Record one agent turn. `tools` is [{name, ok, reason, ms}]. Returns the id."""
+    """Record one agent turn. `tools` is [{name, ok, reason, ms}]; `validation` is
+    [{kind}] (answer-validation flag kinds only) or None. Returns the id."""
     import json
 
     if reply_text is not None:
@@ -1484,8 +1488,8 @@ def insert_turn(
                 INSERT INTO turn_log
                     (session_id, channel, user_text, reply_text, tools,
                      latency_ms, llm_calls, error, is_test, tokens_in, tokens_out,
-                     input_kind)
-                VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s)
+                     input_kind, validation)
+                VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
                 RETURNING id
                 """,
                 (
@@ -1501,6 +1505,7 @@ def insert_turn(
                     tokens_in,
                     tokens_out,
                     input_kind or "text",
+                    json.dumps(validation) if validation is not None else None,
                 ),
             )
             turn_id = int(cur.fetchone()[0])

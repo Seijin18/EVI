@@ -310,6 +310,7 @@ def _chat_impl(
     started = time.monotonic()
     reply: Optional[str] = None
     error: Optional[str] = None
+    validation = None
     try:
         result = _chat_turn(request, session_id, collector)
         reply = result.get("response")
@@ -319,6 +320,20 @@ def _chat_impl(
         raise
     finally:
         end_turn(token)
+        if reply is not None:
+            # Shadow check (never raises, never touches `result`): flags go to turn_log.
+            # The import is inside the try: a broken module must not skip record_turn.
+            try:
+                from services.answer_validation import validate_turn
+
+                validation = validate_turn(
+                    reply, request.message, collector, channel=channel, is_test=is_test or collector.is_test
+                )
+            except Exception as exc:
+                from services.soft_fail import soft_fail
+
+                soft_fail("main.chat_impl.answer_validation", exc)
+                validation = None
         record_turn(
             collector,
             session_id=session_id,
@@ -328,6 +343,7 @@ def _chat_impl(
             latency_ms=int((time.monotonic() - started) * 1000),
             error=error,
             is_test=is_test,
+            validation=validation,
         )
 
 
