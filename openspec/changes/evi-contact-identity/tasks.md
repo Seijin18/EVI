@@ -7,11 +7,11 @@
 
 ## 2. Esquema e migração
 
-- [ ] 2.1 Colunas `kind`, `phone_e164`, `name_norm`, `dup_of` + índice único parcial; `upsert_whatsapp_contact` preenche e marca duplicado
+- [x] 2.1 Colunas `kind`, `phone_e164`, `name_norm`, `dup_of` + índice único parcial; `upsert_whatsapp_contact` preenche e marca duplicado
   - SCN-CID-03
   - Files: `agent/db.py`, `agent/services/contact_registry.py`, `tests/unit/test_db.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_db.py tests/unit/test_contact_registry.py -q`
-- [ ] 2.2 Migração idempotente (classifica, calcula, limpa `phone`/`display_name` de grupo) + `scripts/evi-contacts audit`
+- [ ] 2.2 Migração idempotente (classifica `kind`, calcula `phone_e164` e `name_norm`, limpa `phone`/`display_name` de grupo; quando duas linhas disputam o mesmo número, **fica canônica a de `name_source='user'`**, a outra vira `dup_of`) + `scripts/evi-contacts audit`
   - SCN-CID-04
   - Files: `agent/db.py`, `scripts/evi-contacts`, `tests/unit/test_contact_identity_migration.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_contact_identity_migration.py -q`

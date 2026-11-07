@@ -1395,3 +1395,158 @@ def test_purge_contact_rows_rolls_back_when_a_later_delete_fails(monkeypatch):
         assert cur.fetchone()[0] == 1
         cur.execute("SELECT count(*) FROM awaiting_dismissed WHERE jid = %s", (other,))
         assert cur.fetchone()[0] == 1
+
+
+# --- contact identity columns (SCN-CID-03) ----------------------------------
+
+
+def _ddd_jid(variant: str = "9") -> tuple[str, str]:
+    """(jid, canonical e164) for a unique BR mobile; variant '' drops the ninth digit."""
+    tail = f"{uuid.uuid4().int % 10**7:07d}"
+    local8 = "8" + tail
+    e164 = f"5511{'9' + local8}"
+    jid = f"5511{('9' if variant else '') + local8}@s.whatsapp.net"
+    return jid, e164
+
+
+def test_contact_identity_migration_columns_and_idempotent():
+    import db
+
+    db.reset_db_init_for_tests()
+    db.init_db()
+    db.reset_db_init_for_tests()
+    db.init_db()
+    with db._conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_name = 'whatsapp_contacts' AND table_schema = current_schema()"
+        )
+        cols = {r[0] for r in cur.fetchall()}
+    assert {"kind", "phone_e164", "name_norm", "dup_of"} <= cols
+
+
+def test_upsert_fills_kind_phone_and_accent_insensitive_name_norm():
+    import db
+
+    jid, e164 = _ddd_jid()
+    db.upsert_whatsapp_contact(jid, display_name="Lígia Çá", aliases=["Ligi"])
+    row = db.get_whatsapp_contact(jid)
+    assert row["kind"] == "person" and row["phone_e164"] == e164 and row["dup_of"] is None
+    assert row["name_norm"] == "ligia ca ligi"
+    assert row["display_name"] == "Lígia Çá" and row["name_source"] == "user"
+
+
+def test_group_never_gets_phone_e164():
+    import db
+
+    jid = f"{uuid.uuid4().int % 10**18}@g.us"
+    db.upsert_whatsapp_contact(jid, display_name="Grupo", phone="5511959875299")
+    row = db.get_whatsapp_contact(jid)
+    assert row["kind"] == "group" and row["phone_e164"] is None and row["dup_of"] is None
+
+
+def test_ninth_digit_variant_becomes_dup_of_without_error():
+    import db
+
+    first, _ = _ddd_jid("9")
+    local8 = first.split("@")[0][5:]
+    second = f"5511{local8}@s.whatsapp.net"
+    db.upsert_whatsapp_contact(first, whatsapp_label="A")
+    db.upsert_whatsapp_contact(second, whatsapp_label="B", display_name="Do Usuário")
+    row = db.get_whatsapp_contact(second)
+    assert row["phone_e164"] is None and row["dup_of"] == first
+    assert row["display_name"] == "Do Usuário"
+    # updating the duplicate again keeps the rule and never raises
+    db.upsert_whatsapp_contact(second, aliases=["x"])
+    assert db.get_whatsapp_contact(second)["dup_of"] == first
+    assert db.get_whatsapp_contact(first)["dup_of"] is None
+
+
+def test_bulk_touch_marks_duplicates_in_batch_and_against_db():
+    import db
+
+    existing, _ = _ddd_jid("9")
+    db.upsert_whatsapp_contact(existing)
+    ex_local8 = existing.split("@")[0][5:]
+    dup_db = f"5511{ex_local8}@s.whatsapp.net"
+    a, _ = _ddd_jid("9")
+    a_local8 = a.split("@")[0][5:]
+    b = f"5511{a_local8}@s.whatsapp.net"
+    db.bulk_touch_whatsapp_labels([(dup_db, "Dup"), (a, "A"), (b, "B")])
+    assert db.get_whatsapp_contact(dup_db)["dup_of"] == existing
+    assert db.get_whatsapp_contact(a)["phone_e164"] is not None
+    assert db.get_whatsapp_contact(b)["dup_of"] == a
+    assert db.get_whatsapp_contact(b)["phone_e164"] is None
+
+
+def test_partial_unique_index_blocks_two_persons_with_same_e164():
+    import db
+    import psycopg2.errors
+
+    e164 = f"5511{9}{uuid.uuid4().int % 10**8:08d}"
+    with db._conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO whatsapp_contacts (jid, aliases, kind, phone_e164) "
+            "VALUES (%s, '[]'::jsonb, 'person', %s)",
+            (f"{e164}@s.whatsapp.net", e164),
+        )
+        with pytest.raises(psycopg2.errors.UniqueViolation):
+            cur.execute(
+                "INSERT INTO whatsapp_contacts (jid, aliases, kind, phone_e164) "
+                "VALUES (%s, '[]'::jsonb, 'person', %s)",
+                (f"x{e164}@s.whatsapp.net", e164),
+            )
+        conn.rollback()
+        cur.execute("DELETE FROM whatsapp_contacts WHERE jid = %s", (f"{e164}@s.whatsapp.net",))
+        conn.commit()
+
+
+def test_bulk_label_fill_refreshes_name_norm():
+    import db
+
+    jid, _ = _ddd_jid()
+    db.upsert_whatsapp_contact(jid)  # row without any name
+    assert not db.get_whatsapp_contact(jid)["name_norm"]
+    db.bulk_touch_whatsapp_labels([(jid, "Lígia")])
+    assert "ligia" in db.get_whatsapp_contact(jid)["name_norm"]
+
+
+def test_bulk_retries_once_on_unique_violation(monkeypatch):
+    import db
+    import psycopg2.errors
+    import psycopg2.extras
+
+    real = psycopg2.extras.execute_values
+    calls = {"n": 0}
+
+    def flaky(*a, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise psycopg2.errors.UniqueViolation("race")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(psycopg2.extras, "execute_values", flaky)
+    jid, _ = _ddd_jid()
+    db.bulk_touch_whatsapp_labels([(jid, "Retry")])
+    assert calls["n"] == 2
+    assert db.get_whatsapp_contact(jid)["whatsapp_label"] == "Retry"
+
+
+def test_upsert_concurrent_number_taken_becomes_dup_of(monkeypatch):
+    """The holder check misses (race); the unique index fires and the retry marks dup_of."""
+    import db
+
+    first, _ = _ddd_jid("9")
+    db.upsert_whatsapp_contact(first)
+    second = f"5511{first.split('@')[0][5:]}@s.whatsapp.net"
+    real = db._phone_holder
+    calls = {"n": 0}
+
+    def blind_first(cur, jid, e164):
+        calls["n"] += 1
+        return None if calls["n"] == 1 else real(cur, jid, e164)
+
+    monkeypatch.setattr(db, "_phone_holder", blind_first)
+    db.upsert_whatsapp_contact(second, whatsapp_label="B")
+    row = db.get_whatsapp_contact(second)
+    assert row["phone_e164"] is None and row["dup_of"] == first

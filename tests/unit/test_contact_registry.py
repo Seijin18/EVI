@@ -171,3 +171,33 @@ def test_paired_lid_keeps_own_pushname_when_phone_label_is_a_number():
         "db.get_whatsapp_contact", return_value=phone
     ):
         assert effective_label(lid, "x") == "Ana"
+
+
+def test_contact_identity_kind_phone_and_name_norm():
+    """SCN-CID-03: kind by suffix, E.164 only for person JIDs, accent-blind name_norm."""
+    import db
+
+    kind, e164, norm = db._contact_identity("5511959875299@s.whatsapp.net", "Lígia", ["Liginha"], "PN")
+    assert (kind, e164) == ("person", "5511959875299")
+    assert norm == "ligia liginha pn"
+    # old BR mobile without the ninth digit normalizes to the same number
+    assert db._contact_identity("551196987529@s.whatsapp.net", None, None, None)[1] == "5511996987529"
+    assert db._contact_identity("120363@g.us", "Grupo", None, None)[:2] == ("group", None)
+    assert db._contact_identity("99887766@lid", None, None, None)[:2] == ("lid", None)
+    assert db._contact_identity("x@newsletter", None, None, None)[:2] == ("other", None)
+
+
+def test_contact_identity_jid_number_is_always_international():
+    """The JID user part is a full number: no +55 for short ones, ':device' stripped."""
+    import db
+
+    def e(jid):
+        return db._contact_identity(jid, None, None, None)[1]
+
+    assert e("4791234567@s.whatsapp.net") == "4791234567"
+    assert e("14155552671@s.whatsapp.net") == "14155552671"
+    assert e("5512992300986@s.whatsapp.net") == "5512992300986"
+    assert e("551292300986@s.whatsapp.net") == "5512992300986"
+    assert e("551292300986:3@s.whatsapp.net") == "5512992300986"
+    assert e("447911123456:5@s.whatsapp.net") == "447911123456"
+    assert e("123@s.whatsapp.net") is None

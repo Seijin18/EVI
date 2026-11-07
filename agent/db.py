@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from typing import Any, Dict, List
 
 import psycopg2
+import psycopg2.errors
 from psycopg2.extras import RealDictCursor
 
 DATABASE_URL = os.getenv(
@@ -123,6 +124,22 @@ def _run_migrations() -> None:
                     ADD COLUMN IF NOT EXISTS name_source text;
                 ALTER TABLE whatsapp_contacts
                     ADD COLUMN IF NOT EXISTS name_prompt_ignored_until timestamptz;
+                ALTER TABLE whatsapp_contacts
+                    ADD COLUMN IF NOT EXISTS kind text,
+                    ADD COLUMN IF NOT EXISTS phone_e164 text,
+                    ADD COLUMN IF NOT EXISTS name_norm text,
+                    ADD COLUMN IF NOT EXISTS dup_of text;
+                DO $$ BEGIN
+                    ALTER TABLE whatsapp_contacts ADD CONSTRAINT whatsapp_contacts_kind_check
+                        CHECK (kind IS NULL OR kind IN ('person','group','lid','other'));
+                EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+                -- New columns are NULL until the data migration fills them, so this
+                -- never fails on a database that already holds duplicate numbers.
+                CREATE UNIQUE INDEX IF NOT EXISTS ux_whatsapp_contacts_phone_e164
+                    ON whatsapp_contacts(phone_e164)
+                    WHERE kind = 'person' AND phone_e164 IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS idx_whatsapp_contacts_dup_of
+                    ON whatsapp_contacts(dup_of) WHERE dup_of IS NOT NULL;
                 CREATE TABLE IF NOT EXISTS turn_log (
                     id BIGSERIAL PRIMARY KEY,
                     ts TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -772,6 +789,54 @@ def list_whatsapp_contact_sources(limit: int = 50) -> List[Dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def _contact_identity(
+    jid: str,
+    display_name: str | None,
+    aliases: List[str] | None,
+    whatsapp_label: str | None,
+) -> tuple[str, str | None, str]:
+    """(kind, phone_e164, name_norm) for a contact row; pure, no DB access.
+
+    Imported lazily: ``db`` is imported by the services, so a top-level import would cycle.
+    ``phone_e164`` comes from the JID's number (never from ``phone``, which is garbage on
+    groups) and only for person JIDs.
+    """
+    from services.evolution_discovery import fold
+    from services.phone_identity import jid_kind, normalize_phone
+
+    kind = jid_kind(jid)
+    e164: str | None = None
+    if kind == "person":
+        # The user part of a JID is always a full international number (optionally
+        # ``:device``): force the explicit-DDI path so a short number is never given +55.
+        user = str(jid).split("@", 1)[0].split(":", 1)[0]
+        info = normalize_phone("+" + user)
+        e164 = info.e164 if info.valid else None
+    names = [display_name or "", *[a for a in (aliases or []) if isinstance(a, str)], whatsapp_label or ""]
+    name_norm = fold(" ".join(n for n in names if n))
+    return kind, e164, name_norm
+
+
+_RETRYABLE_PG = (
+    psycopg2.errors.UniqueViolation,
+    psycopg2.errors.DeadlockDetected,
+    psycopg2.errors.SerializationFailure,
+)
+
+
+def _phone_holder(cur, jid: str, e164: str | None) -> str | None:
+    """JID of ANOTHER person row already holding ``e164`` (None when free)."""
+    if not e164:
+        return None
+    cur.execute(
+        "SELECT jid FROM whatsapp_contacts "
+        "WHERE phone_e164 = %s AND kind = 'person' AND jid <> %s LIMIT 1",
+        (e164, jid),
+    )
+    row = cur.fetchone()
+    return row[0] if row else None
+
+
 def upsert_whatsapp_contact(
     jid: str,
     *,
@@ -833,47 +898,55 @@ def upsert_whatsapp_contact(
                         if alias and alias.casefold() not in seen:
                             alias_list.append(alias)
                             seen.add(alias.casefold())
-                cur.execute(
-                    """
-                    UPDATE whatsapp_contacts
-                    SET whatsapp_label = %s,
-                        display_name = %s,
-                        aliases = %s::jsonb,
-                        phone = %s,
-                        notes = %s,
-                        name_source = %s,
-                        updated_at = NOW()
-                    WHERE jid = %s
-                    """,
-                    (
-                        merged_wl,
-                        merged_dn,
-                        json.dumps(alias_list),
-                        merged_ph,
-                        merged_nt,
-                        merged_ns,
-                        jid,
-                    ),
-                )
+                kind, e164, name_norm = _contact_identity(jid, merged_dn, alias_list, merged_wl)
+                dup_of = _phone_holder(cur, jid, e164)
+                for attempt in (0, 1):
+                    if dup_of:
+                        e164 = None
+                    cur.execute("SAVEPOINT upsert_contact")
+                    try:
+                        cur.execute(
+                            """
+                            UPDATE whatsapp_contacts
+                            SET whatsapp_label = %s,
+                                display_name = %s,
+                                aliases = %s::jsonb,
+                                phone = %s,
+                                notes = %s,
+                                name_source = %s,
+                                kind = %s,
+                                phone_e164 = %s,
+                                name_norm = %s,
+                                dup_of = %s,
+                                updated_at = NOW()
+                            WHERE jid = %s
+                            """,
+                            (
+                                merged_wl,
+                                merged_dn,
+                                json.dumps(alias_list),
+                                merged_ph,
+                                merged_nt,
+                                merged_ns,
+                                kind,
+                                e164,
+                                name_norm,
+                                dup_of,
+                                jid,
+                            ),
+                        )
+                        cur.execute("RELEASE SAVEPOINT upsert_contact")
+                        break
+                    except _RETRYABLE_PG as exc:
+                        # Concurrent writer took the number between the check and the write.
+                        cur.execute("ROLLBACK TO SAVEPOINT upsert_contact")
+                        dup_of = _phone_holder(cur, jid, e164)
+                        if attempt or (isinstance(exc, psycopg2.errors.UniqueViolation) and not dup_of):
+                            raise
             else:
-                alias_list = [a.strip() for a in (aliases or []) if (a or "").strip()]
-                cur.execute(
-                    """
-                    INSERT INTO whatsapp_contacts (
-                        jid, whatsapp_label, display_name, aliases, phone, notes,
-                        name_source
-                    ) VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s)
-                    """,
-                    (
-                        jid,
-                        whatsapp_label,
-                        display_name,
-                        json.dumps(alias_list),
-                        phone,
-                        notes,
-                        (name_source or "user") if display_name is not None else name_source,
-                    ),
-                )
+                # Unreachable: the placeholder INSERT ... DO NOTHING above guarantees the
+                # row exists (and FOR UPDATE locks it), and rows are never deleted here.
+                raise RuntimeError(f"whatsapp_contacts row missing for {jid!r} after insert")
         conn.commit()
     return True
 
@@ -890,26 +963,62 @@ def bulk_touch_whatsapp_labels(items: List[tuple[str, str]]) -> int:
         return 0
     from psycopg2.extras import execute_values
 
+    idents = {jid: _contact_identity(jid, None, None, label) for jid, label in rows}
+    e164s = [v[1] for v in idents.values() if v[1]]
     with _conn() as conn:
-        with conn.cursor() as cur:
-            execute_values(
-                cur,
-                """
-                INSERT INTO whatsapp_contacts AS c (jid, whatsapp_label, aliases)
-                VALUES %s
-                ON CONFLICT (jid) DO UPDATE SET
-                    whatsapp_label = EXCLUDED.whatsapp_label,
-                    updated_at = NOW()
-                WHERE EXCLUDED.whatsapp_label IS NOT NULL
-                  AND COALESCE(c.whatsapp_label, '') = ''
-                  AND LOWER(COALESCE(c.display_name, '')) <> LOWER(EXCLUDED.whatsapp_label)
-                """,
-                rows,
-                template="(%s, %s, '[]'::jsonb)",
-            )
-            n = cur.rowcount
-        conn.commit()
-    return n
+        for attempt in (0, 1):
+            try:
+                with conn.cursor() as cur:
+                    # Identity columns for rows that get INSERTed (existing rows keep
+                    # theirs): one query finds the numbers already taken, duplicates inside
+                    # the batch are resolved in Python. Re-read on the retry.
+                    holders: Dict[str, str] = {}
+                    if e164s:
+                        cur.execute(
+                            "SELECT phone_e164, jid FROM whatsapp_contacts "
+                            "WHERE kind = 'person' AND phone_e164 = ANY(%s)",
+                            (e164s,),
+                        )
+                        holders = {p: j for p, j in cur.fetchall()}
+                    batch: list[tuple] = []
+                    for jid, label in rows:
+                        kind, e164, name_norm = idents[jid]
+                        dup_of = None
+                        if e164:
+                            owner = holders.get(e164)
+                            if owner and owner != jid:
+                                dup_of, e164 = owner, None
+                            else:
+                                holders[e164] = jid
+                        batch.append((jid, label, kind, e164, name_norm, dup_of))
+                    execute_values(
+                        cur,
+                        """
+                        INSERT INTO whatsapp_contacts AS c (
+                            jid, whatsapp_label, aliases, kind, phone_e164, name_norm, dup_of
+                        )
+                        VALUES %s
+                        ON CONFLICT (jid) DO UPDATE SET
+                            whatsapp_label = EXCLUDED.whatsapp_label,
+                            name_norm = btrim(COALESCE(c.name_norm, '') || CASE
+                                WHEN position(EXCLUDED.name_norm in COALESCE(c.name_norm, '')) > 0
+                                THEN '' ELSE ' ' || EXCLUDED.name_norm END),
+                            updated_at = NOW()
+                        WHERE EXCLUDED.whatsapp_label IS NOT NULL
+                          AND COALESCE(c.whatsapp_label, '') = ''
+                          AND LOWER(COALESCE(c.display_name, '')) <> LOWER(EXCLUDED.whatsapp_label)
+                        """,
+                        batch,
+                        template="(%s, %s, '[]'::jsonb, %s, %s, %s, %s)",
+                    )
+                    n = cur.rowcount
+                conn.commit()
+                return n
+            except _RETRYABLE_PG:
+                conn.rollback()
+                if attempt:
+                    raise
+    return 0
 
 
 def get_whatsapp_contact(jid: str) -> Dict[str, Any] | None:
@@ -918,7 +1027,8 @@ def get_whatsapp_contact(jid: str) -> Dict[str, Any] | None:
             cur.execute(
                 """
                 SELECT jid, whatsapp_label, display_name, aliases, phone, notes,
-                       name_source, created_at, updated_at
+                       name_source, kind, phone_e164, name_norm, dup_of,
+                       created_at, updated_at
                 FROM whatsapp_contacts
                 WHERE jid = %s
                 """,
@@ -947,7 +1057,8 @@ def list_whatsapp_contacts_db(limit: int = 500) -> List[Dict[str, Any]]:
             cur.execute(
                 """
                 SELECT jid, whatsapp_label, display_name, aliases, phone, notes,
-                       name_source, name_prompt_ignored_until, created_at, updated_at
+                       name_source, name_prompt_ignored_until,
+                       kind, phone_e164, name_norm, dup_of, created_at, updated_at
                 FROM whatsapp_contacts
                 ORDER BY COALESCE(display_name, whatsapp_label, jid)
                 LIMIT %s
