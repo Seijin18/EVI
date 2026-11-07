@@ -151,6 +151,7 @@ Legenda: **Done** · **—** (não iniciado / deferido)
 | **22** | **Confiabilidade percebida** | **Done** | `evi-perceived-reliability` — watchdog, `/ajuda`, ack, OAuth no turno |
 | **23** | **Injeção (restante)** | **Done** | `evi-prompt-injection-model` — confirmação de exclusão, allowlist por origem, chat do Telegram restrito |
 | **38** | **Custo de LLM nos testes** | **Done** | `evi-test-llm-budget` — `evi-sim --llm fill` (LLM real só no que mudou; gate `critical` ×3 de ~100 chamadas/580k tokens para 0 sem mudança de prompt), cache do `llm-eval` |
+| **39** | **Política de contatos** | **Done** | `evi-contact-policy` (07 Nov 2026) — `contact_policy`: portão de ingestão no webhook, guarda de envio (serviço + provider), comandos `para de ler`/`volta a ler`/`libera o grupo`/`/privacidade` com confirmação `p1:`, leituras/backfill/replay respeitam o bloqueio, apagar dados só com 2ª confirmação (`purged_at`); grupos fora por padrão; F36–F41 |
 | **37** | **Concluir tarefas** | **Done** | `evi-task-complete` — `complete_tasks` (lote com exceções), IDs curtos em `list_tasks` |
 | **35** | **Tarefas agendadas** | **Done** | `evi-scheduled-tasks` — pergunta agendada em linguagem natural, só leitura |
 | **36** | **Precisão da extração** | **Done** | `evi-extraction-precision` — juiz LLM só no ambíguo para dívidas, juiz de tarefa sem data, reações do Telegram como feedback |

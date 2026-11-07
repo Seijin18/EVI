@@ -1,14 +1,16 @@
 # Execução da fila — iniciada 2026-11-07 (4ª rodada)
 ## Estado
-- Change atual: evi-contact-policy (fase: implementar) — task 1.1
+- Change atual: evi-contact-identity (fase: ativar)
 - Ordem: evi-contact-policy (#61) → evi-contact-identity (#62) → evi-conversation-search (#63) → evi-backup-restore (#64) → evi-answer-validation (#65) → evi-study-calendar (#66) → evi-capability-gaps (#67) → evi-approval-inbox (#68)
-- Concluídos: —
+- Concluídos: evi-contact-policy (arquivado 2026-11-07, commits ec2fbf3..1dffe80 + archive)
 - Pulados: #69–#78 (`evi-meeting-prep` … `evi-night-shift`) — "A propor" só no rascunho `docs/drafts/brainstorm-assistente-2026-10-20.md`, sem etapa no roadmap; decisões de produto (oficina em container, night-shift, visão) são do usuário. `evi-direct-answers` (#70) — condicional à medição do #65; `evi-direct-send` (#73) — condicional a aprovação sem edição ≥ 70 % no #72. `evi-console` — futuro.
 - Linha de base (2026-11-07): 1780 unit passed, smoke 15/15, ruff, `openspec validate --specs` 10/10, 8 serviços no ar.
 ## Decisões tomadas sem o usuário
 - 2026-11-07 fila: escopo = #61–#68 (ativo + 7 propostos). Ordem por relevância e consumo de LLM, respeitando dependências (approval-inbox por último: migra confirmações de policy, study-calendar e capability-gaps).
 - 2026-11-07 backup-restore: execução real de backup/verify no host usa chave GPG **de teste** descartável; o destinatário real, a chave de verificação e `EVI_BACKUP_EXTRA_DIR` ficam como pendência do usuário.
 - 2026-11-07 contact-policy: `EVI_WHATSAPP_SKIP_GROUPS=false` mantém "todos liberados" (compatibilidade); `scripts/setup-evolution.sh` só é alterado no repo, aplicar no host é pendência.
+- 2026-11-07 contact-policy: falha de banco → última política conhecida, senão fecha (privacidade > mensagem perdida); "para de ler" vale também para o histórico guardado, backfill e replay; purge só com 2ª confirmação e enquanto o bloqueio vale; guarda de envio também no provider (F36); bump `langgraph-sdk` 0.4.6 e `pyasn1` 0.6.5 (deps.audit).
+- 2026-11-07 contact-policy: SIM-UX-01 falhou 1× na 1ª tentativa de um `--repeat 3 --llm fill` ("WhatsApp indisponível") enquanto outro processo pesado rodava; 5/5 isolado, 3/3 em partida a frio e o gate crítico passou depois — tratado como intermitência sob carga. Teste unitário intermitente também visto 1× (não reproduziu em 3 execuções).
 ## Pendências do usuário (não bloqueantes)
 - [ ] evi-contact-policy: aplicar `groupsIgnore=false` na Evolution (`./scripts/setup-evolution.sh`) e conferir 7 dias de sonda (0 linhas de JID bloqueado)
 - [ ] evi-backup-restore: definir `EVI_BACKUP_GPG_RECIPIENT`, guardar a chave privada fora da máquina, decidir `EVI_BACKUP_VERIFY_KEY`/`EVI_BACKUP_EXTRA_DIR`, instalar os timers `systemctl --user` (`scripts/systemd/evi-backup*`)

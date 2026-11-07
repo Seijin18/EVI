@@ -65,3 +65,34 @@ After the user confirms blocking a contact's reading, the EVI SHALL offer to del
 - **WHEN** the user blocks reading Bruno and taps ✅ on "apagar o que já guardei?"
 - **THEN** the timeline, profile and debt are gone, and the trace records `purge` with counts
 - **AND** tapping ✖ instead keeps the data and only stops new ingestion
+
+### Requirement: Blocked reading also covers stored data, backfill and replays
+For a contact whose reading is blocked, the EVI SHALL NOT show stored history to the model (timeline, profile, summaries, contact knowledge), SHALL NOT write new history from any source (Evolution backfill or the replay of the webhook log), and SHALL NOT let the webhook log undo a purge: log entries older than the contact's `purged_at` SHALL be ignored. When the policy store is unavailable, the EVI SHALL use the last known policy of the JID and, with none, SHALL fail closed (control JIDs excepted). A policy saved under an `@lid` SHALL move to the phone JID when the alias is learned, the most restrictive value prevailing.
+
+#### Scenario: SCN-POL-07
+- **GIVEN** Bruno's reading is blocked and he has a stored timeline
+- **WHEN** the user asks about Bruno, or asks the EVI to learn about him
+- **THEN** no history reaches the model and no backfill or replay writes to his timeline
+
+#### Scenario: SCN-POL-08
+- **GIVEN** the user blocked Bruno, purged his data, and later said "volta a ler Bruno"
+- **WHEN** a backfill or replay of the webhook log runs
+- **THEN** entries from before the purge are not restored and entries after it are processed
+
+#### Scenario: SCN-POL-09
+- **GIVEN** the policy database is unreachable and Bruno was blocked earlier in this process
+- **WHEN** Bruno's message arrives
+- **THEN** it is dropped, and a JID never seen is also dropped, while the control chat still works
+
+### Requirement: Purge is confirmed twice, confined and honest
+Deleting a blocked contact's stored data SHALL be offered only after the block itself was confirmed, SHALL require a second explicit confirmation that is still valid only while the block holds, SHALL delete only inside the contact-memory root, SHALL refuse the control chat (also through aliases) and SHALL report partial failure instead of claiming success.
+
+#### Scenario: SCN-POL-10
+- **GIVEN** the user confirmed "para de ler Bruno" and then said "volta a ler Bruno" before answering the purge question
+- **WHEN** the user taps ✅ on the old purge question
+- **THEN** nothing is deleted and the EVI says Bruno is being read again
+
+#### Scenario: SCN-POL-11
+- **GIVEN** a purge where the database rows are deleted but one directory cannot be removed
+- **WHEN** the purge finishes
+- **THEN** the reply says which part was not deleted and does not say that everything was

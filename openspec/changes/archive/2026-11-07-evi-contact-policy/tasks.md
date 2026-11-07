@@ -49,7 +49,7 @@
   - Files: `tests/sim/scenarios/policy/`, `tests/sim/cassettes/`, `docs/testing.md`
   - Verify: `./scripts/evi-sim run --tag policy --repeat 3 --llm fill` e `./scripts/evi-sim run --tag critical --llm replay`
 
-- [ ] 3.4 Gates, BACKLOG + Progress
+- [x] 3.4 Gates, BACKLOG + Progress
   - SCN-POL-01
   - Files: `openspec/BACKLOG.md`, `Progress.md`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit -q`, `./scripts/evi-test smoke`, `./scripts/evi-sim run --tag critical --repeat 3 --llm fill`, `openspec validate --specs`, `ruff check agent/ --select E,W,F --ignore E501`

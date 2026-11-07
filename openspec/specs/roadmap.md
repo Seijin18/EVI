@@ -321,6 +321,11 @@ Perplexity: "toda sexta 18h, resuma meus e-mails da semana".
 Change: [`evi-extraction-precision`](../changes/archive/2026-10-20-evi-extraction-precision/proposal.md).
 As-built: dívida de resposta ignora acenos ("Boa" logo após fala do usuário, vocabulário v3) e só consulta o juiz LLM (`DEBT`, OpenRouter ZDR) em mensagens ambíguas, com veredito guardado por mensagem e falha segura (sem veredito = continua dívida); o item mostra a última fala do usuário. Tarefas por regex **sem data** passam pelo juiz `TASK` (`needs_eval`, ≤ 6 tentativas, fallback 48 h). Reações 👍/👎 (`message_reaction`) em mensagem do briefing ou de resposta do chat viram feedback. `llm-eval debt` 100 % (28), `llm-eval task` 97–100 % (32).
 
+### Etapa 39 — Política de contatos — `evi-contact-policy` — **Done** (2026-11-07)
+
+Change: [`evi-contact-policy`](../changes/archive/2026-11-07-evi-contact-policy/proposal.md).
+As-built: tabela `contact_policy` (ausência de linha = padrão: contato lê e recebe, grupo não); portão de ingestão logo após o parse do webhook (drop `reason: policy` sem texto); guarda de envio em `send_whatsapp_text` e no provider; comandos determinísticos no Telegram com confirmação `p1:` (uso único, chat e usuário permitidos, nomes sanitizados); "para de ler" vale também para leituras de histórico, backfill e replay do log; apagar o que já foi guardado só com segunda confirmação, enquanto o bloqueio vale, e `purged_at` impede que o log do webhook refaça o apagado; falha de banco usa a última política conhecida e senão fecha. `setup-evolution.sh` passa a `groupsIgnore=false` (aplicar no host é pendência). Limites do purge declarados no design. Segurança: F36–F41; bump de `langgraph-sdk`/`pyasn1`.
+
 ### Etapa 38 — Custo de LLM nos testes — `evi-test-llm-budget` — **Done** (2026-10-20)
 
 Change: [`evi-test-llm-budget`](../changes/archive/2026-10-21-evi-test-llm-budget/proposal.md).
