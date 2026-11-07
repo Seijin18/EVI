@@ -1,8 +1,8 @@
 # Execução da fila — iniciada 2026-11-07 (4ª rodada)
 ## Estado
-- Change atual: evi-study-calendar (fase: implementar) — task 1.1
+- Change atual: evi-capability-gaps (#67) (fase: ativar/implementar) — task 1.1
 - Ordem: evi-contact-policy (#61) → evi-contact-identity (#62) → evi-conversation-search (#63) → evi-backup-restore (#64) → evi-answer-validation (#65) → evi-study-calendar (#66) → evi-capability-gaps (#67) → evi-approval-inbox (#68)
-- Concluídos: evi-contact-policy (arquivado 2026-11-07, commits ec2fbf3..1dffe80 + archive), evi-contact-identity (arquivado 2026-11-07, commits 56c25a2..f906277 + archive), evi-conversation-search (arquivado 2026-11-07, commits 9329807..d4a4c25 + archive), evi-backup-restore (arquivado 2026-11-07, commits aa5737a..d519fbb + archive), evi-answer-validation (arquivado 2026-11-07, commits 0483ee5..0b90e96 + archive)
+- Concluídos: evi-contact-policy (arquivado 2026-11-07, commits ec2fbf3..1dffe80 + archive), evi-contact-identity (arquivado 2026-11-07, commits 56c25a2..f906277 + archive), evi-conversation-search (arquivado 2026-11-07, commits 9329807..d4a4c25 + archive), evi-backup-restore (arquivado 2026-11-07, commits aa5737a..d519fbb + archive), evi-answer-validation (arquivado 2026-11-07, commits 0483ee5..0b90e96 + archive), evi-study-calendar (arquivado 2026-11-07, commits 37f805f..2194da5 + archive)
 - Pulados: #69–#78 (`evi-meeting-prep` … `evi-night-shift`) — "A propor" só no rascunho `docs/drafts/brainstorm-assistente-2026-10-20.md`, sem etapa no roadmap; decisões de produto (oficina em container, night-shift, visão) são do usuário. `evi-direct-answers` (#70) — condicional à medição do #65; `evi-direct-send` (#73) — condicional a aprovação sem edição ≥ 70 % no #72. `evi-console` — futuro.
 - Linha de base (2026-11-07): 1780 unit passed, smoke 15/15, ruff, `openspec validate --specs` 10/10, 8 serviços no ar.
 ## Decisões tomadas sem o usuário
@@ -25,7 +25,7 @@
 - [ ] **evi-contact-identity — migração dos contatos reais** (bloqueada pelo classificador de permissões em 2026-11-07; o deploy do código já está no ar): rodar `./scripts/evi-contacts audit` (ensaio: 1584 linhas, 0 duplicados, 151 grupos com número-lixo, 2 grupos com nome de pessoa) e, se estiver de acordo, `./scripts/evi-contacts apply --yes` (transação única, cria o backup `whatsapp_contacts_pre_identity_<data>`; depois `DROP TABLE` dele quando não precisar mais). Enquanto não rodar, a busca por nome cai no caminho antigo (mais lento, sem o ranking novo).
 - [ ] evi-contact-policy: aplicar `groupsIgnore=false` na Evolution (`./scripts/setup-evolution.sh`) e conferir 7 dias de sonda (0 linhas de JID bloqueado)
 - [ ] evi-backup-restore: definir `EVI_BACKUP_GPG_RECIPIENT`, guardar a chave privada fora da máquina, decidir `EVI_BACKUP_VERIFY_KEY`/`EVI_BACKUP_EXTRA_DIR`, instalar os timers `systemctl --user` (`scripts/systemd/evi-backup*`)
-- [ ] evi-study-calendar: criar a agenda "Estudos" no Google Calendar; conferir que o escopo OAuth atual permite update/delete de evento
+- [ ] **evi-study-calendar — ativar** (runbook "Estudos" em `docs/operations.md`): (1) criar a agenda secundária "Estudos" no Google Calendar e pôr o id (`...@group.calendar.google.com`) em `EVI_STUDY_CALENDAR_ID` no `.env`; (2) implantar no Windmill os scripts `update_event`/`delete_event` (`Windmill`: `./scripts/wmill-sync.sh`) e definir `WINDMILL_WEBHOOK_UPDATE_EVENT`/`WINDMILL_WEBHOOK_DELETE_EVENT`; (3) conferir que o escopo OAuth permite update/delete de evento; (4) `docker compose up -d --build agent-api` (já feito em 2026-11-07 após o archive); (5) enviar um `.csv` ao bot (modelo: `/grade modelo`).
 - [ ] evi-answer-validation: rotular a planilha cega (κ), revisar até 40 turnos sinalizados; ligar `rewrite` só com FP ≤ 5 %
 - [ ] evi-capability-gaps: triar ⭐/✖ no relatório
 - [ ] Reaplicar o deploy (`docker compose up -d --build agent-api`) após cada archive que mude `agent/` — registrar aqui o que já foi feito

@@ -1040,6 +1040,7 @@ def run_briefing() -> bool:
         with (
             patch.object(briefing, "get_integration", lambda: FakeIntegration(resp)),
             patch.object(db, "list_pending_commitments", lambda limit=50, **kw: commitments),
+            patch.object(db, "list_study_sessions", lambda **kw: []),
             patch.object(llm, "build_llm", boom),
         ):
             return briefing.assemble_briefing(now=now)
@@ -1053,7 +1054,7 @@ def run_briefing() -> bool:
         degraded = assemble({**responses, "summarize_inbox": "Error refreshing token for Resource u/evi/gmail: invalid_grant"}, [commitment])
         email = next(s for s in degraded.sections if s.key == "email")
         ok = ok and bool(email.error) and "E-mail indisponível" in degraded.text
-        ok = ok and [len(s.items) for s in degraded.sections if s.key != "email"] == [2, 1, 1]
+        ok = ok and [len(s.items) for s in degraded.sections if s.key not in ("email", "study")] == [2, 1, 1]
         free = assemble({"list_events": env(events=[]), "list_tasks": env(tasks=[]), "summarize_inbox": env(messages=[])}, [])
         ok = ok and "Dia livre" in free.text
     except Exception as e:

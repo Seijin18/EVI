@@ -321,6 +321,11 @@ Perplexity: "toda sexta 18h, resuma meus e-mails da semana".
 Change: [`evi-extraction-precision`](../changes/archive/2026-10-20-evi-extraction-precision/proposal.md).
 As-built: dívida de resposta ignora acenos ("Boa" logo após fala do usuário, vocabulário v3) e só consulta o juiz LLM (`DEBT`, OpenRouter ZDR) em mensagens ambíguas, com veredito guardado por mensagem e falha segura (sem veredito = continua dívida); o item mostra a última fala do usuário. Tarefas por regex **sem data** passam pelo juiz `TASK` (`needs_eval`, ≤ 6 tentativas, fallback 48 h). Reações 👍/👎 (`message_reaction`) em mensagem do briefing ou de resposta do chat viram feedback. `llm-eval debt` 100 % (28), `llm-eval task` 97–100 % (32).
 
+### Etapa 44 — Calendário de estudos — `evi-study-calendar` — **Done** (2026-11-07)
+
+Change: [`evi-study-calendar`](../changes/archive/2026-11-07-evi-study-calendar/proposal.md).
+As-built: grade em CSV (`;` ou `,`, datas `DD/MM/AAAA` ou ISO) enviada no Telegram, validada por linha e publicada na agenda secundária "Estudos" (informada por `EVI_STUDY_CALENDAR_ID`, pois o escopo OAuth não lista agendas) só após confirmação `s1:`; reimportar é idempotente, remover só pergunta e mudança de horário vira `update_event`; scripts Windmill `update_event`/`delete_event`; material por documento ou foto associado à aula (dedupe por hash, `watched_folders/estudos/`), texto de PDF/DOCX/PPTX extraído em subprocesso limitado e indexado no RAG com disciplina e data (`sem_indice` se o embedding falhar); seção "📚 Estudos" no briefing, lembretes de prova/entrega (7 d e 1 d) e `/estudos`; `estudos.tar.gpg` no backup. Sem LLM e sem container novo. Pendências do usuário: criar a agenda, definir o ID, implantar os scripts. Fica para `evi-study-summaries`: resumos e perguntas.
+
 ### Etapa 43 — Validação das respostas — `evi-answer-validation` — **Done** (2026-11-07)
 
 Change: [`evi-answer-validation`](../changes/archive/2026-11-07-evi-answer-validation/proposal.md).

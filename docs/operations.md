@@ -55,6 +55,20 @@ Depois de cada resposta, o validador confere afirmações contra as tools do tur
 - **Planilha cega**: `llm-eval label-sheet` e `llm-eval kappa` medem a concordância entre rótulos humanos e o juiz (ver [`docs/testing.md`](testing.md)).
 - **Limites**: falsos positivos esperados (voz passiva descritiva, recordar um turno anterior, frações); as taxas de `unsourced_*` não são taxa de alucinação; nota do juiz não é verdade.
 
+## Estudos (`evi-study-calendar`)
+
+Grade em CSV pelo Telegram, agenda secundária "Estudos" e material de aula. Não usa LLM.
+
+1. **Criar a agenda**: no Google Calendar, crie uma agenda chamada "Estudos". O escopo OAuth (`calendar.events`) não lista agendas, então ela é escolhida por ID.
+2. **`.env`**: copie o ID da agenda (Configurações → Integrar agenda, `…@group.calendar.google.com`) para `EVI_STUDY_CALENDAR_ID`. `primary` e o `WINDMILL_CALENDAR_ID` são recusados. Sem a variável, `/grade` mostra o relatório mas publicar é recusado com a explicação.
+3. **Windmill**: implante os scripts `update_event` e `delete_event` (`scripts/wmill-sync.sh`) e defina `WINDMILL_WEBHOOK_UPDATE_EVENT` e `WINDMILL_WEBHOOK_DELETE_EVENT` (exemplos em `.env.example`). Sem isso, publicar/remover falham com "script não implantado".
+4. **Rebuild do `agent-api`**: `python-docx` e `python-pptx` entraram em `requirements.txt`; `docker compose up -d --build agent-api`.
+5. **Usar**: envie o `.csv` no Telegram (`/grade modelo` devolve o exemplo) e confirme com ✅. Material: envie o documento ou a foto (legenda opcional `disciplina [DD/MM] [tipo]`) e confirme a associação.
+6. **Reindexar**: se o embedding (Ollama) estava fora, o material fica guardado e marcado `sem_indice` em `study_material`; com o Ollama de volta, reindexe com `study.reindex_pending()` (no `agent-api`: `docker compose exec agent-api python -c "from services import study; print(study.reindex_pending())"`). Ainda não há agendador para isso. Nada é descartado.
+7. **Backup**: `watched_folders/estudos` entra como `estudos.tar.gpg` (ver "Backup e restauração").
+
+**Limites**: arquivos acima de 20 MB não vêm pelo Telegram (use a pasta); publicar tem no máximo 40 itens por confirmação (reenvie o `.csv` para o resto); confirmações de publicar/remover expiram em 24 h e as de material em 30 dias; choques só dentro da grade, sem consultar a agenda real; se a resposta do Google der timeout, confira a agenda "Estudos" antes de reenviar.
+
 ## Identidade dos contatos (`scripts/evi-contacts`)
 
 `whatsapp_contacts` guarda, por JID, o tipo (`kind`: pessoa, grupo, `@lid`, outro), o telefone validado

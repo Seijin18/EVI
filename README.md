@@ -156,6 +156,14 @@ Verificação live: [`docs/testing.md`](docs/testing.md) · `./scripts/evi-teleg
 - Review multicanal; confirmar/dispensar tudo
 - `list_scheduled_today`
 
+### Estudos
+- Grade em CSV (`disciplina;data;inicio;fim;descricao;tipo;local;curso`) enviada no Telegram; `/grade` mostra a grade e `/grade modelo` devolve o exemplo
+- Aulas publicadas na agenda secundária "Estudos" (`EVI_STUDY_CALENDAR_ID`) só após confirmação; reimportar é idempotente
+- Material enviado como documento/foto é associado à aula, guardado em `watched_folders/estudos/` e indexado no RAG (PDF/DOCX/PPTX/txt)
+- 📚 no briefing nos dias de aula, lembretes de prova/entrega e `/estudos` (aulas sem material)
+- Tabelas `study_sessions`, `study_material`, `study_pending`; material e tabelas entram no backup cifrado
+- Sem LLM. Runbook: [`docs/operations.md`](docs/operations.md#estudos-evi-study-calendar)
+
 ### Memória longa (Etapa 5)
 - Contact filesystem + daily summary (cron Windmill / job API)
 - Neo4j opcional (`query_conversation_graph`)
