@@ -25,10 +25,11 @@ GB = 1024**3
 class FakeRunner:
     """Grava bytes 'cifrados' no -o do gpg e registra os comandos."""
 
-    def __init__(self, fail_on=None, tar_rc=0, tar_err="", rsync_rc=0, agent_running=True, hang_on=None):
+    def __init__(self, fail_on=None, tar_rc=0, tar_err="", rsync_rc=0, agent_running=True, hang_on=None,
+                 estudos=False):
         self.pipelines, self.outputs, self.runs = [], [], []
         self.fail_on, self.tar_rc, self.tar_err, self.rsync_rc = fail_on, tar_rc, tar_err, rsync_rc
-        self.agent_running, self.hang_on = agent_running, hang_on
+        self.agent_running, self.hang_on, self.estudos = agent_running, hang_on, estudos
 
     def pipeline(self, cmds, cwd=None, timeout=1800):
         self.pipelines.append(cmds)
@@ -48,6 +49,8 @@ class FakeRunner:
         self.outputs.append(cmd)
         if "ps" in cmd and "agent-api" in cmd:
             return 0, ("abc123\n" if self.agent_running else "")
+        if "/watched_folders/estudos" in " ".join(cmd):  # checagem de existencia do diretorio de estudos
+            return (0 if self.estudos else 1), ""
         return 0, "42\n"
 
     def run(self, cmd, timeout=1800):
@@ -172,8 +175,8 @@ def test_counts_before_and_after_dumps(tmp_path):
     r = FakeRunner()
     eb.run_backup(mkcfg(tmp_path), mkio(tmp_path, r))
     n = len(eb.AGENT_TABLES + eb.EVOLUTION_TABLES)
-    # ps do agent-api esta no meio: n consultas antes, 1 ps, n depois
-    assert len(r.outputs) == 2 * n + 1
+    # no meio: 1 ps do agent-api e 1 checagem do diretorio de estudos
+    assert len(r.outputs) == 2 * n + 2
 
 
 def test_timeout_in_pipeline_fails_with_last_error(tmp_path):
@@ -534,7 +537,7 @@ def _tar_bytes(tmp_path, files):
     return p.read_bytes()
 
 
-def make_backup(tmp_path, keys, to="a", name="20261107-033000", counts=None, tar_entries=2):
+def make_backup(tmp_path, keys, to="a", name="20261107-033000", counts=None, tar_entries=2, estudos=False):
     home, uid = keys["home"], keys[to]["uid"]
     d = tmp_path / "daily" / name
     d.mkdir(parents=True)
@@ -542,6 +545,8 @@ def make_backup(tmp_path, keys, to="a", name="20261107-033000", counts=None, tar
              "globals.sql.gpg": b"CREATE ROLE x;\n", "env.gpg": ENV_SECRET,
              "contact_memory.tar.gpg": _tar_bytes(tmp_path, {"contact_memory/a": b"1", "contact_memory/b": b"2"}),
              "workspace.tar.gpg": _tar_bytes(tmp_path, {"x": b"1", "y": b"2"})}
+    if estudos:
+        plain["estudos.tar.gpg"] = _tar_bytes(tmp_path, {"estudos/a.pdf": b"1", "estudos/b.md": b"2"})
     files = []
     for n, data in plain.items():
         _gpg(home, "--trust-model", "always", "--encrypt", "--recipient", uid, "-o", str(d / n), inp=data)
@@ -966,3 +971,136 @@ def test_tar_entries_ignore_compose_and_gpg_noise_in_backup_and_counter(tmp_path
     assert eb.run_backup(cfg, mkio(tmp_path, FakeRunner(tar_err=noise))) == 0
     man = json.loads((cfg["dir"] / "20261107-033000" / "MANIFEST.json").read_text())
     assert {f["name"]: f.get("tar_entries") for f in man["files"]}["contact_memory.tar.gpg"] == 3
+
+
+# ------------------------------------------------------------------ SCN-STUDY-08 (estudos no backup)
+
+def _estudos_tars(r):
+    return [c[0] for c in r.pipelines if "tar" in c[0] and "estudos" in c[0]]
+
+
+def test_backup_with_estudos_lists_encrypted_tar_with_entries(tmp_path):
+    r = FakeRunner(estudos=True, tar_err="estudos/\nestudos/a.pdf\nestudos/b.md\n")
+    cfg = mkcfg(tmp_path)
+    assert eb.run_backup(cfg, mkio(tmp_path, r)) == 0
+    final = cfg["dir"] / "20261107-033000"
+    by = {f["name"]: f for f in json.loads((final / "MANIFEST.json").read_text())["files"]}
+    f = by["estudos.tar.gpg"]
+    assert f["tar_entries"] == 3 and f["sha256"] == eb.sha256_file(final / "estudos.tar.gpg")
+    assert mode(final / "estudos.tar.gpg") == 0o600
+    assert (final / "estudos.tar.gpg").read_bytes().startswith(b"-----BEGIN PGP MESSAGE-----")
+    (tar,) = _estudos_tars(r)
+    assert "agent-api" in tar and tar[tar.index("-C") + 1] == "/watched_folders" and tar[-1] == "estudos"
+
+
+def test_backup_without_estudos_skips_it_and_manifest_does_not_list_it(tmp_path):
+    r = FakeRunner(estudos=False)
+    cfg = mkcfg(tmp_path)
+    assert eb.run_backup(cfg, mkio(tmp_path, r)) == 0
+    final = cfg["dir"] / "20261107-033000"
+    assert not (final / "estudos.tar.gpg").exists() and _estudos_tars(r) == []
+    man = json.loads((final / "MANIFEST.json").read_text())
+    assert "estudos.tar.gpg" not in {f["name"] for f in man["files"]}
+
+
+def test_estudos_check_runs_inside_agent_api_container(tmp_path):
+    r = FakeRunner()
+    eb.run_backup(mkcfg(tmp_path), mkio(tmp_path, r))
+    chk = [c for c in r.outputs if "/watched_folders/estudos" in " ".join(c)]
+    assert len(chk) == 1 and "agent-api" in chk[0] and chk[0][-2:-1] == ["-c"]
+    assert "test -d /watched_folders/estudos" in chk[0][-1] and "ls -A" in chk[0][-1]
+
+
+def test_estudos_tar_failure_fails_backup_without_promoting(tmp_path):
+    r = FakeRunner(estudos=True, fail_on="estudos")
+    cfg = mkcfg(tmp_path)
+    assert eb.run_backup(cfg, mkio(tmp_path, r)) == 1
+    assert not [p for p in cfg["dir"].iterdir()]
+
+
+def test_estudos_unreadable_file_fails_backup(tmp_path):
+    r = FakeRunner(estudos=True, tar_err="tar: estudos/x.pdf: Cannot open: Permission denied\n")
+    assert eb.run_backup(mkcfg(tmp_path), mkio(tmp_path, r)) == 1
+
+
+def test_host_tar_includes_estudos_only_when_dir_has_files(tmp_path):
+    r = FakeRunner()
+    io = mkio(tmp_path, r)
+    eb.run_backup({**mkcfg(tmp_path), "host_tar": True}, io)
+    assert _estudos_tars(r) == []
+    d = io.root / "watched_folders" / "estudos"
+    d.mkdir(parents=True)
+    r2 = FakeRunner()
+    cfg = {**mkcfg(tmp_path / "b"), "host_tar": True}
+    eb.run_backup(cfg, mkio(tmp_path, r2))
+    assert _estudos_tars(r2) == []  # diretorio vazio
+    (d / "a.md").write_text("x")
+    r3 = FakeRunner()
+    eb.run_backup({**mkcfg(tmp_path / "c"), "host_tar": True}, mkio(tmp_path, r3))
+    (tar,) = _estudos_tars(r3)
+    assert tar[0] == "tar" and tar[-1] == "estudos" and tar[tar.index("-C") + 1].endswith("watched_folders")
+
+
+@needs_gpg
+def test_verify_with_estudos_passes_integrity_and_restore(tmp_path, keys, genv):
+    make_backup(tmp_path, keys, estudos=True)
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner())) == 0
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner()), str(keys["a"]["sec"])) == 0
+
+
+@needs_gpg
+def test_verify_without_estudos_passes(tmp_path, keys, genv):
+    make_backup(tmp_path, keys, estudos=False)
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner())) == 0
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner()), str(keys["a"]["sec"])) == 0
+
+
+@needs_gpg
+def test_verify_detects_truncated_estudos_file(tmp_path, keys, genv, capsys):
+    d = make_backup(tmp_path, keys, estudos=True)
+    p = d / "estudos.tar.gpg"
+    p.write_bytes(p.read_bytes()[:-8])
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner())) == 1
+    assert "estudos.tar.gpg" in capsys.readouterr().err and vstate(cfg)["verify_ok"] is False
+
+
+@needs_gpg
+def test_restore_estudos_tar_entries_mismatch_fails(tmp_path, keys, genv):
+    d = make_backup(tmp_path, keys, estudos=True)
+    man = json.loads((d / "MANIFEST.json").read_text())
+    for f in man["files"]:
+        if f["name"] == "estudos.tar.gpg":
+            f["tar_entries"] = 9
+    (d / "MANIFEST.json").write_text(json.dumps(man))
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner()), str(keys["a"]["sec"])) == 1
+    assert "estudos.tar.gpg" in vstate(cfg)["last_verify_error"]
+
+
+@needs_gpg
+def test_verify_unknown_extra_file_still_fails_with_estudos(tmp_path, keys, genv):
+    d = make_backup(tmp_path, keys, estudos=True)
+    (d / "outro.tar.gpg").write_bytes(b"x")
+    assert eb.run_verify(vcfg(tmp_path, keys["a"]["uid"]), mkio(tmp_path, SimRunner())) == 1
+    (d / "outro.tar.gpg").unlink()
+    (d / "notas.txt").write_text("texto puro")
+    assert eb.run_verify(vcfg(tmp_path, keys["a"]["uid"]), mkio(tmp_path, SimRunner())) == 1
+
+
+@needs_gpg
+def test_real_gpg_estudos_pipeline_no_plaintext_and_verifies(tmp_path, monkeypatch):
+    home = _ephemeral_gpg(tmp_path, monkeypatch)
+    try:
+        io = eb.IO(runner=SubstRunner(["printf", "%s", PLAIN_MARKER.decode()]), now=lambda: NOW,
+                   free_bytes=lambda p: 100 * GB, root=tmp_path / "repo")
+        cfg = mkcfg(tmp_path, recipient="e2e@example.invalid")
+        assert eb.run_backup(cfg, io) == 0  # SubstRunner.output devolve rc 0: estudos presente
+        final = cfg["dir"] / "20261107-033000"
+        assert (final / "estudos.tar.gpg").is_file() and mode(final / "estudos.tar.gpg") == 0o600
+        assert PLAIN_MARKER not in (final / "estudos.tar.gpg").read_bytes()
+        assert "estudos.tar.gpg" in {f["name"] for f in json.loads((final / "MANIFEST.json").read_text())["files"]}
+    finally:
+        subprocess.run(["gpgconf", "--homedir", str(home), "--kill", "all"], capture_output=True)

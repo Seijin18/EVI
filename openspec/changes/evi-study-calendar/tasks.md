@@ -5,7 +5,7 @@
   - Files: `agent/services/study_csv.py`, `agent/services/telegram_notify.py`, `tests/unit/test_study_csv.py`, `tests/fixtures/study/grade_exemplo.csv`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_study_csv.py -q`
 
-- [ ] 1.2 Tabelas `study_sessions` e `study_material`; diff de reimportação (criar/atualizar/remover com pergunta)
+- [x] 1.2 Tabelas `study_sessions` e `study_material`; diff de reimportação (criar/atualizar/remover com pergunta)
   - SCN-STUDY-02
   - Files: `agent/db.py`, `agent/services/study.py`, `tests/unit/test_study.py`, `tests/unit/test_db.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_study.py tests/unit/test_db.py -q`
@@ -34,7 +34,7 @@
 
 ## 3. Briefing, comandos e fechamento
 
-- [ ] 2.3 `watched_folders/estudos` entra no backup cifrado (tar `estudos.tar.gpg`, só se existir) e na verificação
+- [x] 2.3 `watched_folders/estudos` entra no backup cifrado (tar `estudos.tar.gpg`, só se existir) e na verificação
   - SCN-STUDY-08
   - Files: `scripts/evi-backup`, `tests/unit/test_backup.py`, `docs/operations.md`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_backup.py -q`

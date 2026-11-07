@@ -1570,3 +1570,167 @@ def test_turn_log_validation_judge_columns_idempotent_and_stored():
         validation, judge = cur.fetchone()
     assert validation == [{"kind": "unsourced_date"}] and judge is None
     assert "reply" not in json.dumps(validation)
+
+
+# --- study calendar (evi-study-calendar, SCN-STUDY-02) -------------------------
+
+
+def _cleanup_study(keys=(), shas=(), pend=()):
+    import db
+
+    with db._conn() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM study_sessions WHERE key = ANY(%s)", (list(keys),))
+        cur.execute("DELETE FROM study_material WHERE sha256 = ANY(%s)", (list(shas),))
+        cur.execute("DELETE FROM study_pending WHERE id = ANY(%s)", (list(pend),))
+        conn.commit()
+
+
+def test_study_migration_is_idempotent_and_creates_tables():
+    import db
+
+    db.reset_db_init_for_tests()
+    db.init_db()
+    db.reset_db_init_for_tests()
+    db.init_db()
+    with db._conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() "
+            "AND table_name IN ('study_sessions','study_material','study_pending')"
+        )
+        assert {r[0] for r in cur.fetchall()} == {"study_sessions", "study_material", "study_pending"}
+
+
+def test_study_session_crud_keeps_event_and_status_on_upsert():
+    import db
+
+    key = "t" + _uid()
+    try:
+        db.upsert_study_session(key, dt.date(2026, 11, 3), "19:00", "21:00", "Metodologia", "aula",
+                                "Revisão", "Sala 1", "h1")
+        s = db.get_study_session(key)
+        assert s["status"] == "draft" and s["start_time"] == dt.time(19, 0)
+        assert db.set_study_session_event(key, "ev1", "cal1")
+        assert db.set_study_session_status(key, "published")
+        db.upsert_study_session(key, dt.date(2026, 11, 3), "19:00", "20:00", "Metodologia", "aula",
+                                "Revisão", "Sala 1", "h2")
+        s = db.get_study_session(key)
+        assert (s["end_time"], s["row_hash"]) == (dt.time(20, 0), "h2")
+        assert (s["status"], s["event_id"], s["calendar_id"]) == ("published", "ev1", "cal1")
+        assert [x["key"] for x in db.list_study_sessions(statuses=["published"],
+                                                         date_from=dt.date(2026, 11, 3),
+                                                         date_to=dt.date(2026, 11, 3))
+                if x["key"] == key] == [key]
+        assert not [x for x in db.list_study_sessions(statuses=["removed"]) if x["key"] == key]
+        assert db.delete_study_session(key) and db.get_study_session(key) is None
+        assert not db.delete_study_session(key)
+    finally:
+        _cleanup_study(keys=[key])
+
+
+def test_study_session_rejects_bad_status():
+    import db
+
+    key = "t" + _uid()
+    try:
+        with pytest.raises(ValueError):
+            db.set_study_session_status(key, "bogus")
+        with pytest.raises(ValueError):
+            db.upsert_study_session(key, dt.date(2026, 11, 3), None, None, "X", "aula", status="bogus")
+    finally:
+        _cleanup_study(keys=[key])
+
+
+def test_study_material_sha256_is_unique():
+    import db
+
+    sha = _uid() * 5
+    try:
+        first = db.add_study_material(sha, "/watched_folders/estudos/a.pdf", "aula", "Metodologia",
+                                      size_bytes=10, source="telegram")
+        assert first is not None
+        assert db.add_study_material(sha, "/watched_folders/estudos/b.pdf", "leitura") is None
+        rows = [m for m in db.list_study_material(discipline="Metodologia") if m["sha256"] == sha]
+        assert len(rows) == 1 and rows[0]["indexed"] == "pendente"
+        assert db.set_study_material_indexed(first, "indexado")
+        assert db.get_study_material_by_sha(sha)["indexed"] == "indexado"
+        with pytest.raises(ValueError):
+            db.set_study_material_indexed(first, "x")
+    finally:
+        _cleanup_study(shas=[sha])
+
+
+def test_study_material_kind_check_rejects_unknown():
+    import db
+    import psycopg2
+
+    with pytest.raises(psycopg2.errors.CheckViolation):
+        db.add_study_material(_uid() * 5, "/p", "video")
+
+
+def _pending(chat="42", ttl=3600):
+    import db
+
+    pid = "t" + _uid()
+    db.create_study_pending(pid, "study_publish", {"keys": ["a", "b"]}, chat, ttl)
+    return pid
+
+
+def test_study_pending_is_single_use():
+    import db
+
+    pid = _pending()
+    try:
+        got = db.consume_study_pending(pid, "42")
+        assert got == {"kind": "study_publish", "payload": {"keys": ["a", "b"]}}
+        assert db.consume_study_pending(pid, "42") is None
+    finally:
+        _cleanup_study(pend=[pid])
+
+
+def test_study_pending_wrong_chat_fails_and_does_not_burn_it():
+    import db
+
+    pid = _pending()
+    try:
+        assert db.consume_study_pending(pid, "999") is None
+        assert db.consume_study_pending(pid, "42") is not None
+    finally:
+        _cleanup_study(pend=[pid])
+
+
+def test_study_pending_expired_fails_and_is_purged():
+    import db
+
+    pid = _pending(ttl=-5)
+    try:
+        assert db.consume_study_pending(pid, "42") is None
+        assert db.purge_expired_study_pending() >= 1
+        with db._conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM study_pending WHERE id = %s", (pid,))
+            assert cur.fetchone()[0] == 0
+    finally:
+        _cleanup_study(pend=[pid])
+
+
+def test_study_pending_concurrent_consume_has_one_winner():
+    import threading
+
+    import db
+
+    pid = _pending()
+    results = []
+    barrier = threading.Barrier(8)
+
+    def worker():
+        barrier.wait()
+        results.append(db.consume_study_pending(pid, "42"))
+
+    try:
+        threads = [threading.Thread(target=worker) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert len([r for r in results if r is not None]) == 1
+    finally:
+        _cleanup_study(pend=[pid])

@@ -69,6 +69,12 @@ HOST_TARS = (  # so com --host-tar explicito
     ("contact_memory.tar.gpg", "data/contact_memory", "."),
     ("workspace.tar.gpg", "EVI_WORKSPACE", "."),
 )
+# Opcional: so entra quando watched_folders/estudos existe e tem ao menos um arquivo (SCN-STUDY-08).
+# ./watched_folders -> /watched_folders ; o tar guarda o subdiretorio `estudos/` (extrair em -C /watched_folders).
+OPTIONAL_TAR = "estudos.tar.gpg"
+ESTUDOS_CONTAINER = ("/watched_folders", "estudos")
+ESTUDOS_HOST = ("watched_folders", "estudos")
+ESTUDOS_CHECK = 'test -d /watched_folders/estudos && [ -n "$(ls -A /watched_folders/estudos)" ]'
 VERIFY_IMAGE = "postgres:15-alpine"
 VERIFY_READY_TRIES = 90
 REQUIRED_STATIC = ("globals.sql.gpg", "env.gpg") + tuple(n for n, _, _ in CONTAINER_TARS)
@@ -391,10 +397,21 @@ def tar_jobs(io: IO, cfg: dict, r: str, part: Path) -> list[tuple[str, list[list
         for name, base, sub in HOST_TARS:
             tar = ["tar", "-cvf", "-", "-C", str(io.root / base), sub]
             jobs.append((name, [tar, _gpg(r, part / name)]))
+        base, sub = ESTUDOS_HOST
+        d = io.root / base / sub
+        if d.is_dir() and any(d.iterdir()):
+            tar = ["tar", "-cvf", "-", "-C", str(io.root / base), sub]
+            jobs.append((OPTIONAL_TAR, [tar, _gpg(r, part / OPTIONAL_TAR)]))
     else:
         for name, base, sub in CONTAINER_TARS:
             tar = _compose(io.root) + ["exec", "-T", "agent-api", "tar", "-C", base, "-cvf", "-", sub]
             jobs.append((name, [tar, _gpg(r, part / name)]))
+        rc, _ = io.runner.output(_compose(io.root) + ["exec", "-T", "agent-api", "sh", "-c", ESTUDOS_CHECK],
+                                 QUERY_TIMEOUT)
+        if rc == 0:
+            base, sub = ESTUDOS_CONTAINER
+            tar = _compose(io.root) + ["exec", "-T", "agent-api", "tar", "-C", base, "-cvf", "-", sub]
+            jobs.append((OPTIONAL_TAR, [tar, _gpg(r, part / OPTIONAL_TAR)]))
     return jobs
 
 
@@ -548,7 +565,8 @@ def dry_run(cfg: dict, io: IO) -> int:
     print(f"  segundo destino  : {cfg['extra'] or '(nenhum)'}")
     print(f"  bancos           : {cfg['agent_db']}, {WINDMILL_DB} + globals")
     print(f"  arquivos         : {', '.join(f'{b}/{s_}' for _, b, s_ in (HOST_TARS if cfg.get('host_tar') else CONTAINER_TARS))}"
-          f" ({'host' if cfg.get('host_tar') else 'dentro do agent-api'}), .env")
+          f" ({'host' if cfg.get('host_tar') else 'dentro do agent-api'}), .env;"
+          f" + watched_folders/estudos se existir e nao estiver vazia")
     print(f"  tabelas contadas : {', '.join(AGENT_TABLES + EVOLUTION_TABLES)}")
     print(f"  retencao         : {KEEP_DAILY} diarios + {KEEP_WEEKLY} semanais; apagaria {len(doomed)} apos sucesso")
     print(f"  espaco livre     : {io.free_bytes(probe) / 1024**3:.1f} GB (minimo 2 GB)")

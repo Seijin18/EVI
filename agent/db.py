@@ -9,6 +9,7 @@ from typing import Any, Dict, List
 
 import psycopg2
 import psycopg2.errors
+import psycopg2.extras
 from psycopg2.extras import RealDictCursor
 
 DATABASE_URL = os.getenv(
@@ -279,6 +280,48 @@ def _run_migrations() -> None:
                     updated_by TEXT
                 );
                 ALTER TABLE contact_policy ADD COLUMN IF NOT EXISTS purged_at TIMESTAMPTZ;
+                CREATE TABLE IF NOT EXISTS study_sessions (
+                    key TEXT PRIMARY KEY,
+                    date DATE NOT NULL,
+                    start_time TIME,
+                    end_time TIME,
+                    discipline TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'aula',
+                    description TEXT,
+                    location TEXT,
+                    status TEXT NOT NULL DEFAULT 'draft'
+                        CHECK (status IN ('draft', 'published', 'removed')),
+                    event_id TEXT,
+                    calendar_id TEXT,
+                    row_hash TEXT,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                );
+                CREATE INDEX IF NOT EXISTS study_sessions_date ON study_sessions (date);
+                CREATE TABLE IF NOT EXISTS study_material (
+                    id BIGSERIAL PRIMARY KEY,
+                    session_key TEXT,
+                    discipline TEXT,
+                    kind TEXT NOT NULL
+                        CHECK (kind IN ('aula', 'leitura', 'plano', 'enunciado', 'anotacao')),
+                    path TEXT NOT NULL,
+                    sha256 TEXT NOT NULL UNIQUE,
+                    size_bytes BIGINT,
+                    source TEXT,
+                    indexed TEXT NOT NULL DEFAULT 'pendente'
+                        CHECK (indexed IN ('pendente', 'indexado', 'sem_indice')),
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                );
+                CREATE INDEX IF NOT EXISTS study_material_session ON study_material (session_key);
+                CREATE TABLE IF NOT EXISTS study_pending (
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    payload JSONB NOT NULL,
+                    chat_id TEXT NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    expires_at TIMESTAMPTZ NOT NULL,
+                    consumed_at TIMESTAMPTZ
+                );
                 """
             )
         conn.commit()
@@ -2917,3 +2960,186 @@ def list_contact_policies() -> List[Dict[str, Any]]:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT * FROM contact_policy ORDER BY kind, jid")
             return [dict(r) for r in cur.fetchall()]
+
+
+# --- study calendar (evi-study-calendar) ----------------------------------------
+
+_SESSION_STATUSES = ("draft", "published", "removed")
+
+
+def upsert_study_session(key: str, date, start_time, end_time, discipline: str, kind: str,
+                         description: str = "", location: str = "", row_hash: str = "",
+                         status: str | None = None) -> None:
+    """Insert or update the content of a class. ``status`` None keeps the stored status
+    (``draft`` on insert); event_id/calendar_id are only touched by ``set_study_session_event``."""
+    if status is not None and status not in _SESSION_STATUSES:
+        raise ValueError(f"invalid study session status: {status!r}")
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO study_sessions (key, date, start_time, end_time, discipline, kind, "
+                "description, location, row_hash, status) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, 'draft')) "
+                "ON CONFLICT (key) DO UPDATE SET date = EXCLUDED.date, "
+                "start_time = EXCLUDED.start_time, end_time = EXCLUDED.end_time, "
+                "discipline = EXCLUDED.discipline, kind = EXCLUDED.kind, "
+                "description = EXCLUDED.description, location = EXCLUDED.location, "
+                "row_hash = EXCLUDED.row_hash, "
+                "status = COALESCE(%s, study_sessions.status), updated_at = now()",
+                (key, date, start_time or None, end_time or None, discipline, kind,
+                 description, location, row_hash, status, status),
+            )
+        conn.commit()
+
+
+def list_study_sessions(statuses=None, date_from=None, date_to=None) -> List[Dict[str, Any]]:
+    """Classes ordered by date/start; ``statuses`` None means every status."""
+    with _conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                "SELECT * FROM study_sessions "
+                "WHERE (%s::text[] IS NULL OR status = ANY(%s::text[])) "
+                "AND (%s::date IS NULL OR date >= %s::date) "
+                "AND (%s::date IS NULL OR date <= %s::date) "
+                "ORDER BY date, start_time NULLS FIRST, key",
+                (list(statuses) if statuses else None, list(statuses) if statuses else None,
+                 date_from, date_from, date_to, date_to),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+
+def get_study_session(key: str) -> Dict[str, Any] | None:
+    with _conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT * FROM study_sessions WHERE key = %s", (key,))
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+
+def set_study_session_status(key: str, status: str) -> bool:
+    if status not in _SESSION_STATUSES:
+        raise ValueError(f"invalid study session status: {status!r}")
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE study_sessions SET status = %s, updated_at = now() WHERE key = %s",
+                (status, key),
+            )
+            changed = cur.rowcount > 0
+        conn.commit()
+    return changed
+
+
+def set_study_session_event(key: str, event_id: str | None, calendar_id: str | None) -> bool:
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE study_sessions SET event_id = %s, calendar_id = %s, updated_at = now() "
+                "WHERE key = %s",
+                (event_id, calendar_id, key),
+            )
+            changed = cur.rowcount > 0
+        conn.commit()
+    return changed
+
+
+def delete_study_session(key: str) -> bool:
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM study_sessions WHERE key = %s", (key,))
+            deleted = cur.rowcount > 0
+        conn.commit()
+    return deleted
+
+
+def add_study_material(sha256: str, path: str, kind: str, discipline: str | None = None,
+                       session_key: str | None = None, size_bytes: int | None = None,
+                       source: str | None = None, indexed: str = "pendente") -> int | None:
+    """Register a file; returns the new id, or None when the sha256 is already stored."""
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO study_material (session_key, discipline, kind, path, sha256, "
+                "size_bytes, source, indexed) VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+                "ON CONFLICT (sha256) DO NOTHING RETURNING id",
+                (session_key, discipline, kind, path, sha256, size_bytes, source, indexed),
+            )
+            row = cur.fetchone()
+        conn.commit()
+    return row[0] if row else None
+
+
+def list_study_material(session_key: str | None = None, discipline: str | None = None,
+                        indexed: str | None = None) -> List[Dict[str, Any]]:
+    with _conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                "SELECT * FROM study_material "
+                "WHERE (%s::text IS NULL OR session_key = %s) "
+                "AND (%s::text IS NULL OR discipline = %s) "
+                "AND (%s::text IS NULL OR indexed = %s) ORDER BY id",
+                (session_key, session_key, discipline, discipline, indexed, indexed),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+
+def get_study_material_by_sha(sha256: str) -> Dict[str, Any] | None:
+    with _conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT * FROM study_material WHERE sha256 = %s", (sha256,))
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+
+def set_study_material_indexed(material_id: int, indexed: str) -> bool:
+    if indexed not in ("pendente", "indexado", "sem_indice"):
+        raise ValueError(f"invalid indexed state: {indexed!r}")
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE study_material SET indexed = %s WHERE id = %s",
+                        (indexed, material_id))
+            changed = cur.rowcount > 0
+        conn.commit()
+    return changed
+
+
+def create_study_pending(pending_id: str, kind: str, payload: Dict[str, Any], chat_id: str,
+                         ttl_seconds: int) -> None:
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO study_pending (id, kind, payload, chat_id, expires_at) "
+                "VALUES (%s, %s, %s, %s, now() + make_interval(secs => %s))",
+                (pending_id, kind, psycopg2.extras.Json(payload), str(chat_id), int(ttl_seconds)),
+            )
+        conn.commit()
+
+
+def consume_study_pending(pending_id: str, chat_id: str) -> Dict[str, Any] | None:
+    """Single-use, atomic: the first caller for the right chat before expiry gets
+    ``{"kind", "payload"}``; every later/other/expired call gets None."""
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE study_pending SET consumed_at = now() "
+                "WHERE id = %s AND chat_id = %s AND consumed_at IS NULL AND expires_at > now() "
+                "RETURNING payload, kind",
+                (pending_id, str(chat_id)),
+            )
+            row = cur.fetchone()
+        conn.commit()
+    return {"kind": row[1], "payload": row[0]} if row else None
+
+
+def purge_expired_study_pending(keep_consumed_days: int = 7) -> int:
+    """Delete expired rows and consumed rows older than ``keep_consumed_days``."""
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM study_pending WHERE expires_at <= now() "
+                "OR (consumed_at IS NOT NULL AND consumed_at < now() - make_interval(days => %s))",
+                (int(keep_consumed_days),),
+            )
+            n = cur.rowcount
+        conn.commit()
+    return n

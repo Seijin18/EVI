@@ -139,7 +139,10 @@ nunca grava dump em texto puro em disco (`pg_dump | gpg > arquivo.gpg`).
 `evidb.dump.gpg` (banco do agente **e** as tabelas do Evolution — não existe banco `evolution`),
 `windmill.dump.gpg`, `globals.sql.gpg` (papéis do Postgres), `contact_memory.tar.gpg` e `workspace.tar.gpg`
 (`data/contact_memory` e `EVI_WORKSPACE`, tarados **dentro** do `agent-api`) e `env.gpg` (o `.env`).
-**Fica de fora**: `watched_folders/`, `logs/`, `data/payload_shapes`, Qdrant, Neo4j e `data/backups/`.
+`estudos.tar.gpg` (`watched_folders/estudos`, os materiais de estudo) entra **só quando** o diretório existe e
+tem ao menos um arquivo; sem ele o backup segue normal e o manifesto não o lista (a verificação o trata como
+opcional: presente no manifesto → confere SHA/tamanho/entradas do tar).
+**Fica de fora**: o resto de `watched_folders/`, `logs/`, `data/payload_shapes`, Qdrant, Neo4j e `data/backups/`.
 Retenção: 7 diários + 1 por semana (domingo) das últimas 4. Recusa começar com menos de 2 GB livres; falha em
 qualquer parte não promove o diretório (`.partial`) e não apaga nada.
 
@@ -214,9 +217,11 @@ backup escolhido (`D=data/backups/daily/AAAAMMDD-HHMM`; `set -a; . ./.env; set +
    docker compose up -d agent-api
    gpg -d $D/contact_memory.tar.gpg | docker compose exec -T agent-api tar -C /data -xf -
    gpg -d $D/workspace.tar.gpg      | docker compose exec -T agent-api tar -C /workspace -xf -
+   # só se o backup tiver estudos.tar.gpg:
+   gpg -d $D/estudos.tar.gpg        | docker compose exec -T agent-api tar -C /watched_folders -xf -
    ```
 
-   (`contact_memory.tar` guarda o subdiretório `contact_memory/`, por isso a extração é em `-C /data`; `workspace.tar` guarda o conteúdo direto, extraído em `/workspace`.)
+   (`contact_memory.tar` guarda o subdiretório `contact_memory/`, por isso a extração é em `-C /data`; `workspace.tar` guarda o conteúdo direto, extraído em `/workspace`; `estudos.tar` guarda o subdiretório `estudos/` (criado com `-C /watched_folders estudos`), por isso a extração é em `-C /watched_folders`.)
 5. `.env`: `gpg -d $D/env.gpg > .env.restored && chmod 600 .env.restored`, confira e mova para `.env`.
 6. `docker compose up -d` e `make status`.
 
