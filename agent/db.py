@@ -1286,7 +1286,7 @@ def search_whatsapp_contacts(
         where += f" AND {jkind} = ANY(%(kinds)s)"
     params["exact"] = "%|" + _like_escape(" ".join(toks)) + "|%"
     has_exact = "1" if toks else "0"
-    sql = f"""  # noqa: S608 — only fixed SQL fragments are interpolated; every value is bound via %(name)s
+    sql = f"""
         SELECT w.jid, w.whatsapp_label, w.display_name, w.aliases, w.phone, w.notes,
                w.name_source, w.kind, w.phone_e164, w.name_norm, w.dup_of
         FROM whatsapp_contacts w
@@ -1297,7 +1297,7 @@ def search_whatsapp_contacts(
                        WHEN w.jid LIKE '%%@g.us' THEN 3 ELSE 2 END),
                  length(COALESCE(w.name_norm, '')), w.jid
         LIMIT %(limit)s
-    """
+    """  # noqa: S608 — only fixed SQL fragments are interpolated; every value is a bound parameter
     with _conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(sql, params)

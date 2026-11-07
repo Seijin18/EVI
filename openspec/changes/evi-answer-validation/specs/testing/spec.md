@@ -17,7 +17,7 @@ Each LLM evaluation (`debt`, `task`, `promise`, `answer`) SHALL print the 95 % W
 - **THEN** it prints the agreement (90 %), kappa, and the 4 case ids
 
 ### Requirement: A sample of chat answers is graded by an independent judge
-With `EVI_ANSWER_JUDGE_RATE` (default 0.1; 0 disables) a real, non-scheduled, non-forwarded chat turn SHALL be graded in the background, after the reply was sent, by the structured LLM task `ANSWER_JUDGE` using a model family different from the responder's, receiving only the user message, the reply and the tool results (third-party text wrapped as external data). It SHALL return integers 1–5 for groundedness, correctness, completeness and clarity and no free text; only the integers SHALL be stored on the turn. A failed or capped call SHALL store nothing and never affect the reply.
+With `EVI_ANSWER_JUDGE_RATE` (default 0 = disabled, opt-in; for example 0.1 samples about 10 % of turns) a real, non-scheduled, non-forwarded chat turn SHALL be graded in the background, after the reply was sent, by the structured LLM task `ANSWER_JUDGE` using a model family different from the responder's, receiving only the user message, the reply and the tool results (third-party text wrapped as external data). It SHALL return integers 1–5 for groundedness, correctness, completeness and clarity and no free text; only the integers SHALL be stored on the turn. A failed or capped call SHALL store nothing and never affect the reply.
 
 #### Scenario: SCN-VAL-07
 - **GIVEN** a sampled turn whose reply cites a date that no tool returned

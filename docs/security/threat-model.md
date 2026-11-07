@@ -246,14 +246,14 @@ a fronteira, rumo ao OpenRouter.
 - `rewrite` desligado por padrão; quando ligado, só reescreve `action_without_tool` de 1ª pessoa e só se nenhuma
   escrita deu certo, com a prévia de exclusão sempre anexada.
 - Override de simulação só com `EVI_SIM=1` e `EVI_WORKSPACE` em `/tmp/evi-sim-*`.
-- Juiz: provedor FORÇADO a `openrouter` com `zdr`/`data_collection=deny`; ~10 % dos turnos; só abaixo de 50 % do
+- Juiz: provedor FORÇADO a `openrouter` com `zdr`/`data_collection=deny`; **desligado por padrão** (opt-in com `EVI_ANSWER_JUDGE_RATE`, sugerido 0,1 = ~10 % dos turnos); só abaixo de 50 % do
   teto diário de LLM; fora do caminho da resposta; só o turno atual; trechos truncados (1500×8) e redação de
   tokens/chaves; `wrap_external` em toda entrada; só notas inteiras são gravadas; turnos encaminhados, agendados,
   de teste e de simulação são pulados; nenhum código decide algo com a nota.
 
 **Riscos residuais.**
 
-- Trechos de e-mail/agenda/contatos de terceiros vão a um provedor externo com ZDR em ~10 % dos turnos (F49).
+- Trechos de e-mail/agenda/contatos de terceiros vão a um provedor externo com ZDR **somente se o usuário ligar o juiz** (opt-in; ~10 % dos turnos na taxa sugerida) (F49).
 - Terceiros podem manipular a nota do juiz; só afeta métricas (F49).
 - Falsos positivos do verificador; com `rewrite` ligado poderiam trocar uma resposta correta (F51).
 - Teto: o código aplica US$ 0,10/dia por tarefa-soma; a decisão documentada diz US$ 5/mês (F50).

@@ -30,10 +30,22 @@ def _en(rand=lambda: 0.0, **kw):
 
 
 def test_rate_default_and_parsing(monkeypatch):
-    assert aj.rate() == 0.1
-    for raw, want in (("0", 0.0), ("1", 1.0), ("0.25", 0.25), ("abc", 0.0), ("-1", 0.0), ("2", 0.0), ("nan", 0.0), ("", 0.1)):
+    assert aj.rate() == 0.0  # opt-in: off unless the env var is set
+    for raw, want in (("0", 0.0), ("1", 1.0), ("0.25", 0.25), ("abc", 0.0), ("-1", 0.0), ("2", 0.0), ("nan", 0.0), ("", 0.0), ("0.1", 0.1)):
         monkeypatch.setenv("EVI_ANSWER_JUDGE_RATE", raw)
         assert aj.rate() == want, raw
+
+
+def test_off_by_default_no_sampling(monkeypatch):
+    assert not _en(rand=lambda: 0.0)
+    started = []
+    monkeypatch.setattr(aj.threading, "Thread", lambda *a, **k: started.append(1))
+    called = []
+    monkeypatch.setattr(aj, "judge", lambda *a, **k: called.append(1))
+    t = aj.maybe_judge(
+        7, user_message="oi", reply="ola", tools=[], channel="telegram", is_test=False, rand=lambda: 0.0
+    )
+    assert t is None and started == [] and called == []
 
 
 def test_sampling_by_rate(monkeypatch):

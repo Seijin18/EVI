@@ -216,7 +216,7 @@ chave GPG e instalar os timers). Novos achados:
 Revisão leve (modelo de ameaças §12). Novos achados:
 
 - **F49 (baixo, aceito):** o juiz amostral envia trechos de e-mail/agenda/contatos de terceiros ao OpenRouter
-  (~10 % dos turnos). Aceito pela decisão de ZDR + teto; mitigado por provedor forçado com `zdr`/`data_collection=deny`,
+  (~10 % dos turnos, **apenas se o usuário ligar o juiz: vem desligado por padrão**). Aceito pela decisão de ZDR + teto; mitigado por provedor forçado com `zdr`/`data_collection=deny`,
   amostragem, truncagem (1500×8), redação de tokens/chaves e `wrap_external`. A nota pode ser manipulada por
   terceiros, mas só afeta métricas.
 - **F50 (baixo, documentado):** teto inconsistente: o código aplica US$ 0,10/dia por tarefa-soma e o texto da decisão

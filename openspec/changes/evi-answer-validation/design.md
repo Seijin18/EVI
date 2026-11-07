@@ -80,3 +80,8 @@ Conferido contra o código atual; as decisões acima valem, com estas correçõe
   um); este change só acrescenta os intervalos de Wilson e `--min-lower-bound`, sem flag nova.
 - **Relatório**: a seção de validação entra em `usage_report.render_markdown` entre "Busca na conversa" e "Turnos
   para revisar".
+- **Juiz opt-in (decisão na implantação)**: `EVI_ANSWER_JUDGE_RATE` tem padrão **0 (desligado)**: o juiz manda trechos
+  de saídas de tools (e-mail, agenda, contatos de terceiros) a um provedor externo; mesmo com ZDR, é um fluxo novo
+  de dados que o usuário liga de propósito (sugestão: 0,1). O verificador determinístico em modo `shadow` roda
+  sozinho (só em memória). `rewrite` continua desligado. Textos de proposal/design que dizem "padrão 0,1" valem
+  como a taxa **sugerida**.

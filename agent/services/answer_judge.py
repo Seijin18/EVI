@@ -1,6 +1,6 @@
 """Sampled LLM judge of chat replies (evi-answer-validation).
 
-A small share of real user turns (``EVI_ANSWER_JUDGE_RATE``, default 0.1) is graded by a model
+A small share of real user turns (``EVI_ANSWER_JUDGE_RATE``, opt-in: unset means off) is graded by a model
 of a different family than the answerer (task ``ANSWER_JUDGE``, OpenRouter ZDR) on four 1-5
 integer scales. The grading runs in a daemon thread started *after* the turn was stored, so the
 reply never waits for it and is never changed by it. Only the integers (and the short model
@@ -64,10 +64,10 @@ RESPOSTA DO ASSISTENTE:
 
 
 def rate() -> float:
-    """Sampling probability from ``EVI_ANSWER_JUDGE_RATE`` (default 0.1; invalid or out of 0..1 -> 0)."""
+    """Sampling probability from ``EVI_ANSWER_JUDGE_RATE`` (opt-in: unset, invalid or out of 0..1 -> 0, i.e. off)."""
     raw = os.getenv("EVI_ANSWER_JUDGE_RATE")
     if raw is None or not raw.strip():
-        return 0.1
+        return 0.0
     try:
         value = float(raw)
     except ValueError:
