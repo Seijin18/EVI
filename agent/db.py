@@ -249,6 +249,15 @@ def _run_migrations() -> None:
                     phone_jid TEXT NOT NULL,
                     seen_at TIMESTAMPTZ NOT NULL DEFAULT now()
                 );
+                CREATE TABLE IF NOT EXISTS contact_policy (
+                    jid TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL CHECK (kind IN ('direct', 'group')),
+                    ingest BOOLEAN NOT NULL,
+                    send BOOLEAN NOT NULL,
+                    label TEXT,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_by TEXT
+                );
                 """
             )
         conn.commit()
@@ -2267,4 +2276,54 @@ def list_jid_aliases() -> List[Dict[str, Any]]:
     with _conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT lid, phone_jid, seen_at FROM wa_jid_alias ORDER BY seen_at DESC")
+            return [dict(r) for r in cur.fetchall()]
+
+
+# --- contact_policy (evi-contact-policy) --------------------------------------
+# No row = the per-kind default (services.contact_policy); rows are exceptions.
+
+
+def get_contact_policy(jid: str) -> Dict[str, Any] | None:
+    with _conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT * FROM contact_policy WHERE jid = %s", (jid,))
+            row = cur.fetchone()
+    return dict(row) if row else None
+
+
+def upsert_contact_policy(
+    jid: str,
+    kind: str,
+    ingest: bool,
+    send: bool,
+    *,
+    label: str | None = None,
+    updated_by: str | None = None,
+    only_if_missing: bool = False,
+) -> bool:
+    """Write one row; with ``only_if_missing`` an existing row is left alone. True if written."""
+    if only_if_missing:
+        conflict = "ON CONFLICT (jid) DO NOTHING"
+    else:
+        conflict = (
+            "ON CONFLICT (jid) DO UPDATE SET kind = EXCLUDED.kind, ingest = EXCLUDED.ingest, "
+            "send = EXCLUDED.send, label = COALESCE(EXCLUDED.label, contact_policy.label), "
+            "updated_at = now(), updated_by = EXCLUDED.updated_by"
+        )
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO contact_policy (jid, kind, ingest, send, label, updated_by) "
+                f"VALUES (%s, %s, %s, %s, %s, %s) {conflict}",
+                (jid, kind, ingest, send, label, updated_by),
+            )
+            written = cur.rowcount > 0
+        conn.commit()
+    return written
+
+
+def list_contact_policies() -> List[Dict[str, Any]]:
+    with _conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT * FROM contact_policy ORDER BY kind, jid")
             return [dict(r) for r in cur.fetchall()]

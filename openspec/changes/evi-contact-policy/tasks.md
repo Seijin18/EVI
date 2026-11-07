@@ -1,6 +1,6 @@
 ## 1. Política e portões
 
-- [ ] 1.1 Tabela `contact_policy` + `contact_policy.py` (`ingest_allowed`, `send_allowed`, `set_policy`, `list_restricted`, padrão por tipo, JID canônico, cache 60 s) + semente da `EVI_WHATSAPP_GROUP_WHITELIST`
+- [x] 1.1 Tabela `contact_policy` + `contact_policy.py` (`ingest_allowed`, `send_allowed`, `set_policy`, `list_restricted`, padrão por tipo, JID canônico, cache 60 s) + semente da `EVI_WHATSAPP_GROUP_WHITELIST`
   - SCN-POL-01, SCN-POL-02
   - Files: `agent/db.py`, `agent/services/contact_policy.py`, `tests/unit/test_contact_policy.py`, `tests/unit/test_db.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_contact_policy.py tests/unit/test_db.py -q`

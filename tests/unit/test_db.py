@@ -1280,3 +1280,18 @@ def test_reaction_feedback_targets_turn_by_telegram_message():
     assert db.get_turn(b)["feedback"] == "ruim" and db.get_turn(b)["feedback_note"] == "nota"
     assert db.set_turn_feedback_by_message(sid, 9999, "bom") is None
     assert db.set_turn_feedback_by_message(f"other-{_uid()}", 4321, "bom") is None
+
+
+@pytest.mark.ephemeral_db
+def test_contact_policy_roundtrip_and_only_if_missing():
+    import db
+
+    jid = f"{_uid()}@g.us"
+    assert db.get_contact_policy(jid) is None
+    assert db.upsert_contact_policy(jid, "group", True, False, updated_by="env-seed", only_if_missing=True)
+    assert not db.upsert_contact_policy(jid, "group", False, False, only_if_missing=True)
+    assert db.get_contact_policy(jid)["ingest"] is True
+    assert db.upsert_contact_policy(jid, "group", False, False, label="G", updated_by="me")
+    row = db.get_contact_policy(jid)
+    assert row["ingest"] is False and row["label"] == "G" and row["updated_by"] == "me"
+    assert jid in [r["jid"] for r in db.list_contact_policies()]
