@@ -16,9 +16,11 @@ Routing:
     GET  /_sim/telegram/sent      captured sendMessage calls
     POST /_sim/telegram/voice     {"audio_b64", "duration_s"?, "file_size"?, "chat_id"?} -> {"update_id"}
                                   (registers the audio for getFile/download + queues a voice update)
+    POST /_sim/telegram/document  {"name", "data_b64", "mime"?, "caption"?, "chat_id"?} -> {"update_id"}
     POST /_sim/telegram/callback  {"message_id", "data", "chat_id"?, "from_id"?} -> {"update_id"} (a button tap)
     GET  /_sim/telegram/answers   captured answerCallbackQuery calls
     GET  /_sim/telegram/edits     captured editMessageReplyMarkup calls
+    GET  /_sim/telegram/text_edits captured editMessageText calls (the final text of a study ✅/✖)
     POST /_sim/telegram/faults    {"sendMessage": "transient", "count": N}
     GET  /_sim/evolution/sent     captured sendText calls (with recipient)
     POST /_sim/evolution/media    {"id", "audio_b64", "mimetype"?} registers media for getBase64FromMediaMessage
@@ -39,6 +41,24 @@ from testing.sim.fake_windmill import FakeWindmill
 from testing.sim.fake_windmill import build_app as build_windmill_app
 
 PORT = 18080
+
+
+def _parse_multipart(content_type: str, body: bytes) -> dict:
+    """Stdlib multipart/form-data parser (python-multipart is not in the sim image): text fields
+    -> str, a file part -> ``{"filename", "size"}`` (the bytes are not kept)."""
+    from email.parser import BytesParser
+    from email.policy import HTTP
+
+    msg = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + content_type.encode() + b"\r\n\r\n" + body)
+    out: dict = {}
+    for part in msg.iter_parts() if msg.is_multipart() else []:
+        name = part.get_param("name", header="content-disposition")
+        if not name:
+            continue
+        payload = part.get_payload(decode=True) or b""
+        filename = part.get_filename()
+        out[name] = {"filename": filename, "size": len(payload)} if filename is not None else payload.decode("utf-8", "replace")
+    return out
 
 
 def build_app(
@@ -78,6 +98,8 @@ def build_app(
             ctype = req.headers.get("content-type", "")
             if "json" in ctype:
                 params.update(await _json_body(req))
+            elif "multipart" in ctype:
+                params.update(_parse_multipart(ctype, await req.body()))
             elif "form" in ctype:
                 params.update({k: v for k, v in (await req.form()).items()})
         status, body = await t.call(req.path_params["method"], params)
@@ -121,6 +143,23 @@ def build_app(
         uid = t.enqueue(text, data.get("chat_id"))
         return JSONResponse({"ok": True, "update_id": uid})
 
+    async def telegram_document(req: Request):
+        data = await _json_body(req)
+        try:
+            raw = base64.b64decode(data.get("data_b64") or "", validate=True)
+        except Exception:
+            raw = b""
+        if not raw or not data.get("name"):
+            return JSONResponse({"error": "name and data_b64 required"}, status_code=400)
+        uid = t.enqueue_document(
+            raw,
+            str(data["name"]),
+            data.get("chat_id"),
+            mime=data.get("mime") or "application/octet-stream",
+            caption=data.get("caption"),
+        )
+        return JSONResponse({"ok": True, "update_id": uid})
+
     async def telegram_callback(req: Request):
         data = await _json_body(req)
         if not data.get("data") or data.get("message_id") in (None, ""):
@@ -133,6 +172,9 @@ def build_app(
 
     async def telegram_edits(_req: Request):
         return JSONResponse(t.edits)
+
+    async def telegram_text_edits(_req: Request):
+        return JSONResponse(t.text_edits)
 
     async def telegram_voice(req: Request):
         data = await _json_body(req)
@@ -218,9 +260,11 @@ def build_app(
             Route("/_sim/evolution/message", evolution_message, methods=["POST"]),
             Route("/_sim/evolution/sent", evolution_sent, methods=["GET"]),
             Route("/_sim/telegram/updates", telegram_updates, methods=["POST"]),
+            Route("/_sim/telegram/document", telegram_document, methods=["POST"]),
             Route("/_sim/telegram/callback", telegram_callback, methods=["POST"]),
             Route("/_sim/telegram/answers", telegram_answers, methods=["GET"]),
             Route("/_sim/telegram/edits", telegram_edits, methods=["GET"]),
+            Route("/_sim/telegram/text_edits", telegram_text_edits, methods=["GET"]),
             Route("/_sim/telegram/voice", telegram_voice, methods=["POST"]),
             Route("/_sim/evolution/media", evolution_media, methods=["POST"]),
             Route("/_sim/telegram/sent", telegram_sent, methods=["GET"]),

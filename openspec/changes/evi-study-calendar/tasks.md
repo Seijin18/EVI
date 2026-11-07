@@ -49,7 +49,7 @@
   - Files: `docs/security/threat-model.md`, `docs/security/findings.md`
   - Verify: `./scripts/evi-security-scan`
 
-- [ ] 3.3 Cenários `SIM-STUDY-01` (CSV → publicar → briefing do dia) e `SIM-STUDY-02` (PDF sem legenda → aula de hoje → ✅ → `/estudos`)
+- [x] 3.3 Cenários `SIM-STUDY-01` (CSV → publicar → briefing do dia) e `SIM-STUDY-02` (PDF sem legenda → aula de hoje → ✅ → `/estudos`)
   - SCN-STUDY-01, SCN-STUDY-04, SCN-STUDY-07
   - Files: `tests/sim/scenarios/study/`, `tests/sim/cassettes/`, `agent/testing/sim/schema.py`, `docs/testing.md`
   - Verify: `./scripts/evi-sim run --tag study --repeat 3 --llm fill` e `./scripts/evi-sim run --tag critical --llm replay`

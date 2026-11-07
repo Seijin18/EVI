@@ -24,6 +24,7 @@ STEP_TYPES = (
     "whatsapp_contact",
     "telegram_voice",
     "telegram_tap",
+    "telegram_document",
     "whatsapp_control_voice",
     "whatsapp_contact_voice",
     "clock",
@@ -34,7 +35,7 @@ VOICE_STEPS = ("telegram_voice", "whatsapp_control_voice", "whatsapp_contact_voi
 AUDIO_FIXTURE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")  # name inside tests/fixtures/audio/
 JOBS = ("heartbeat", "daily-summary", "briefing", "briefing-evening", "contact-learn", "contact-names-sync", "probe")
 # agent tables a scenario may inspect via expect.postgres (never free-form SQL)
-PG_TABLES = ("pending_commitments", "whatsapp_contacts", "messages", "session_tool_snapshots", "turn_log", "probe_log", "reminders", "reminder_fires", "wa_conversation_state", "briefing_log", "awaiting_dismissed", "scheduled_tasks", "contact_policy")
+PG_TABLES = ("pending_commitments", "whatsapp_contacts", "messages", "session_tool_snapshots", "turn_log", "probe_log", "reminders", "reminder_fires", "wa_conversation_state", "briefing_log", "awaiting_dismissed", "scheduled_tasks", "contact_policy", "study_sessions", "study_material", "study_reminders", "study_pending")
 
 TOP_KEYS = {"id", "title", "tags", "source", "clock", "seed", "steps", "judge", "description", "validation_mode"}
 STEP_KEYS = set(STEP_TYPES) | {"expect", "judge"}
@@ -67,11 +68,13 @@ WEBHOOK_LOG_KEYS = {"step", "reason", "count"}
 EVOLUTION_ENDPOINTS = ("chat/findMessages", "chat/findChats", "chat/findContacts", "chat/fetchProfile", "chat/getBase64FromMediaMessage", "message/sendText")
 DEFAULT_NO_REPLY_WINDOW_S = 15
 TELEGRAM_MESSAGE_KEYS = {"parse_mode", "valid_html", "matches", "not_matches", "max_lines", "has_keyboard", "callback_data_matches", "callback_data_max_bytes"}
-TAP_KEYS = {"item", "action", "from_chat", "briefing", "policy"}
+TAP_KEYS = {"item", "action", "from_chat", "briefing", "policy", "study"}
+STUDY_TAPS = ("ok", "cancel")  # ✅ / ✖ on the latest study confirmation (s1: buttons: publish, remove, material)
+DOCUMENT_KEYS = {"name", "content", "content_b64", "mime", "caption"}
 POLICY_TAPS = ("ok", "cancel")  # ✅ / ✖ on the latest contact-policy confirmation (p1: buttons)
 TAP_ACTIONS = ("ok", "no", "up", "dn", "rm")
 HTML_TAGS = ("b", "i", "code")  # the only tags a valid_html message may use
-CALENDAR_KEYS = {"created", "count"}
+CALENDAR_KEYS = {"created", "count", "by_calendar"}
 TASKS_KEYS = {"created", "count", "completed", "still_open"}
 GMAIL_KEYS = {"deleted_count", "deleted_ids_include", "not_deleted"}
 SEED_KEYS = {"calendar", "tasks", "gmail", "calendars", "evolution", "contacts"}
@@ -194,8 +197,8 @@ def _validate_expect(exp: Any, path: str, where: str, step_type: str = "") -> di
     if "no_reply_window_s" in exp and not exp.get("no_reply"):
         raise _err(path, f"{where}.no_reply_window_s", "only valid together with no_reply: true")
     if exp.get("no_reply"):
-        if step_type not in ("telegram", "whatsapp_control", "telegram_voice", "telegram_tap", "whatsapp_control_voice", "clock"):
-            raise _err(path, f"{where}.no_reply", "only valid on telegram(_voice|_tap)/whatsapp_control(_voice)/clock steps")
+        if step_type not in ("telegram", "whatsapp_control", "telegram_voice", "telegram_tap", "telegram_document", "whatsapp_control_voice", "clock"):
+            raise _err(path, f"{where}.no_reply", "only valid on telegram(_voice|_tap|_document)/whatsapp_control(_voice)/clock steps")
         if "reply_within_s" in exp or "reply_matches" in exp or "reply_not_matches" in exp:
             raise _err(path, where, "no_reply cannot be combined with reply_within_s/reply_matches")
     for key, allowed in (("calendar", CALENDAR_KEYS), ("tasks", TASKS_KEYS), ("gmail", GMAIL_KEYS)):
@@ -293,7 +296,7 @@ def _validate_expect(exp: Any, path: str, where: str, step_type: str = "") -> di
         if "count" not in row:
             raise _err(path, f"{where}.postgres[{i}]", "missing 'count'")
         w = row.get("where") or {}
-        if not isinstance(w, dict) or not all(re.fullmatch(r"[a-z_]+", str(k)) for k in w):
+        if not isinstance(w, dict) or not all(re.fullmatch(r"[a-z][a-z0-9_]*", str(k)) for k in w):
             raise _err(path, f"{where}.postgres[{i}].where", "must map column names to values")
         for col, val in w.items():
             if isinstance(val, dict) and not (len(val) == 1 and ("contains" in val or "weekday" in val)):
@@ -353,6 +356,10 @@ def parse_scenario(data: Any, path: str = "<memory>") -> Scenario:
                 if value["policy"] not in POLICY_TAPS or set(value) - {"policy", "from_chat"}:
                     raise _err(path, f"{where}.{kind}.policy", f"must be one of {POLICY_TAPS}, alone or with from_chat")
                 value.setdefault("action", "policy")
+            elif "study" in value:
+                if value["study"] not in STUDY_TAPS or set(value) - {"study", "from_chat"}:
+                    raise _err(path, f"{where}.{kind}.study", f"must be one of {STUDY_TAPS}, alone or with from_chat")
+                value.setdefault("action", "study")
             elif value.get("action") not in TAP_ACTIONS:
                 raise _err(path, f"{where}.{kind}.action", f"must be one of {TAP_ACTIONS}")
             item = value.get("item")
@@ -362,6 +369,12 @@ def parse_scenario(data: Any, path: str = "<memory>") -> Scenario:
                 raise _err(path, f"{where}.{kind}.from_chat", "must be a chat id")
             if value.get("briefing", "last") not in ("last", "first"):
                 raise _err(path, f"{where}.{kind}.briefing", "must be 'last' or 'first'")
+        elif kind == "telegram_document":
+            _check_keys(value, DOCUMENT_KEYS, path, f"{where}.{kind}")
+            if not isinstance(value.get("name"), str) or not value["name"]:
+                raise _err(path, f"{where}.{kind}.name", "required file name (a document's file_name, may be hostile)")
+            if ("content" in value) == ("content_b64" in value) or not isinstance(value.get("content", value.get("content_b64")), str):
+                raise _err(path, f"{where}.{kind}", "needs exactly one of 'content' (text) or 'content_b64'")
         elif kind == "whatsapp_contact":
             if isinstance(value, dict):
                 _check_keys(value, {"text", "jid", "from_me", "group", "push_name"}, path, f"{where}.{kind}")
@@ -458,6 +471,17 @@ def eval_calendar(exp: dict, google: dict, base: date, tz: str | ZoneInfo = DEFA
         n = len(google.get("calendar") or [])
         if n != exp["count"]:
             fails.append(f"calendar.count: expected {exp['count']} got {n}")
+    if "by_calendar" in exp:  # events per calendar id; "primary" = the primary calendar (and seeded events)
+        cals = google.get("calendars") or []
+        primary = next((c["id"] for c in cals if c.get("primary")), cals[0]["id"] if cals else "primary")
+        got: dict[str, int] = {}
+        for e in google.get("calendar") or []:
+            cid = e.get("calendar_id") or primary
+            got[cid] = got.get(cid, 0) + 1
+        for cid, want in exp["by_calendar"].items():
+            real = primary if cid == "primary" else cid
+            if got.get(real, 0) != want:
+                fails.append(f"calendar.by_calendar {cid}: expected {want} got {got.get(real, 0)} (all: {got})")
     return fails
 
 

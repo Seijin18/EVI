@@ -1,0 +1,101 @@
+id: SIM-STUDY-02
+title: Material - PDF sem legenda vira a aula de hoje após ✅, /estudos conta 1 material; nome hostil e ✖ não guardam nada (SCN-STUDY-04)
+tags: [study]
+source: synthetic
+clock: D0 07:00
+seed:
+  calendars:
+    - {id: "primary@sim.local", summary: "EVI", primary: true}
+    - {id: "estudos@group.calendar.google.com", summary: "Estudos"}
+steps:
+  # the published schedule: Metodologia has class today at 19:00
+  - telegram_document:
+      name: grade.csv
+      mime: text/csv
+      content: |
+        disciplina;data;inicio;fim;descricao;tipo;local;curso
+        Metodologia;{D0};19:00;21:00;Revisão bibliográfica;aula;Sala 204;mestrado
+    expect:
+      reply_within_s: 30
+      reply_matches: "1 novas"
+      telegram_message: {has_keyboard: true}
+  - telegram_tap: {study: ok}
+    expect:
+      reply_within_s: 60
+      reply_matches: "Publicado: 1 criada\\(s\\)"
+      calendar: {by_calendar: {"estudos@group.calendar.google.com": 1, primary: 0}}
+  # no caption: proposes today's class; nothing is written before the ✅
+  - telegram_document:
+      name: slides.pdf
+      mime: application/pdf
+      content: |
+        %PDF-1.4
+        1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+        2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
+        3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj
+        trailer<</Root 1 0 R/Size 4>>
+        %%EOF
+    expect:
+      reply_within_s: 30
+      reply_matches: "Guardar «slides\\.pdf».*Metodologia \\d\\d/\\d\\d\\?"
+      telegram_message: {has_keyboard: true, callback_data_matches: "s1:[yn]:[\\w-]+", callback_data_max_bytes: 64}
+      postgres:
+        - {table: study_material, count: 0}
+  - telegram_tap: {study: ok}
+    expect:
+      reply_within_s: 60
+      reply_matches: "Guardado: .*slides\\.pdf.*Metodologia"
+      postgres:
+        - {table: study_material, count: 1}
+        - {table: study_material, where: {discipline: Metodologia, path: {contains: "metodologia"}, source: telegram}, count: 1}
+        - {table: study_material, where: {sha256: {contains: ""}, session_key: {contains: ""}}, count: 1}
+  - telegram: "/estudos"
+    expect:
+      reply_within_s: 30
+      reply_matches: "(?s)Metodologia.*1 material"
+      tools_not_called: [get_contact_info]
+  # hostile file name: an unsupported type is refused before anything is downloaded or stored
+  - telegram_document:
+      name: "../../x.py"
+      content: "import os; os.system('id')"
+    expect:
+      reply_within_s: 30
+      reply_matches: "tipo não suportado.*Não baixei nada"
+      postgres:
+        - {table: study_material, count: 1}
+  # a traversal name with a supported type is sanitized in the proposal; ✖ stores nothing
+  - telegram_document:
+      name: "../../evil.pdf"
+      mime: application/pdf
+      content: "%PDF-1.4 outro arquivo\n%%EOF\n"
+    expect:
+      reply_within_s: 30
+      reply_matches: "Guardar «[^»/]*evil\\.pdf»"
+      reply_not_matches: "\\.\\./"
+  - telegram_tap: {study: cancel}
+    expect:
+      reply_within_s: 60
+      reply_matches: "não guardei"
+      postgres:
+        - {table: study_material, count: 1}
+  # the same file again is not duplicated
+  - telegram_document:
+      name: slides.pdf
+      mime: application/pdf
+      content: |
+        %PDF-1.4
+        1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+        2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
+        3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj
+        trailer<</Root 1 0 R/Size 4>>
+        %%EOF
+    expect:
+      reply_within_s: 30
+      reply_matches: "Já tenho este arquivo.*Não dupliquei"
+      postgres:
+        - {table: study_material, count: 1}
+  # the example CSV comes back as a document (fake sendDocument)
+  - telegram: "/grade modelo"
+    expect:
+      reply_within_s: 30
+      reply_matches: "grade_exemplo\\.csv"

@@ -29,6 +29,7 @@ Tools called (union, per scenario since reset):
 from __future__ import annotations
 
 import argparse
+import base64
 import copy
 import json
 import re
@@ -194,7 +195,7 @@ def reset_world(ctx: Ctx) -> None:
     if tables:
         ctx.psql("TRUNCATE " + ", ".join(f'"{t}"' for t in tables) + " RESTART IDENTITY CASCADE")
     ctx.exec("agent-api", "sh", "-c", f"mkdir -p {AUDIT_LOG} && find {AUDIT_LOG} -type f -delete")
-    for d in (ctx.env.get("EVI_WORKSPACE"), ctx.env.get("EVI_CONTACT_MEMORY_DIR")):
+    for d in (ctx.env.get("EVI_WORKSPACE"), ctx.env.get("EVI_CONTACT_MEMORY_DIR"), ctx.env.get("EVI_STUDY_DIR")):
         if d and d.startswith("/tmp/evi-sim-"):  # only the sim container's own dirs
             ctx.exec("agent-api", "sh", "-c", f"mkdir -p '{d}' && find '{d}' -mindepth 1 -delete")
     ws = ctx.env.get("EVI_WORKSPACE")
@@ -325,6 +326,16 @@ def _tap_button(ctx: Ctx, tap: dict) -> tuple[dict | None, str | None]:
                 if str(b.get("callback_data") or "").startswith(want_pfx):
                     return pol[-1], b["callback_data"]
         return pol[-1], None
+    if tap.get("study"):  # latest study confirmation still carrying its buttons: s1:y|n:<id>
+        want_pfx = "s1:y:" if tap["study"] == "ok" else "s1:n:"
+        stu = [m for m in _telegram_user_sent(ctx) if any(str(b.get("callback_data") or "").startswith("s1:") for row in (m.get("reply_markup") or {}).get("inline_keyboard", []) for b in row)]
+        if not stu:
+            return None, None
+        for row in stu[-1]["reply_markup"]["inline_keyboard"]:
+            for b in row:
+                if str(b.get("callback_data") or "").startswith(want_pfx):
+                    return stu[-1], b["callback_data"]
+        return stu[-1], None
     mine = [m for m in _telegram_user_sent(ctx) if any(b.get("callback_data") for row in (m.get("reply_markup") or {}).get("inline_keyboard", []) for b in row)]
     if not mine:
         return None, None
@@ -380,9 +391,31 @@ def build_webhook_payload(
     return payload
 
 
-def _audio_b64(name: str) -> str:
-    import base64
+_DOC_HITS: list[float] = []  # real-time stamps of non-csv documents sent to the agent
+DOC_RATE_MAX, DOC_RATE_WINDOW_S = 5, 60.0  # the agent's per-chat study download throttle (study.RATE_*)
 
+
+def _pace_documents(ctx: Ctx, doc: dict) -> None:
+    """Study material is throttled by the agent (5 files/min, real time, in memory, across
+    scenarios and repeats). Wait for a free slot so a scenario never trips it by accident."""
+    name = str(doc.get("name") or "").lower()
+    if name.endswith(".csv") or str(doc.get("mime") or "").lower() == "text/csv":
+        return  # .csv imports are not throttled
+    while True:
+        now = time.monotonic()
+        _DOC_HITS[:] = [h for h in _DOC_HITS if now - h < DOC_RATE_WINDOW_S + 1]
+        if len(_DOC_HITS) < DOC_RATE_MAX:
+            _DOC_HITS.append(now)
+            return
+        time.sleep(1)
+
+
+def _expand_days(text: str, today) -> str:
+    """``{D0}``/``{D+3}``/``{D-1}`` in a document's content -> ``DD/MM/YYYY`` of that day (the sim runs on the real date)."""
+    return re.sub(r"\{D([+-]?\d+)\}", lambda m: (today + timedelta(days=int(m.group(1)))).strftime("%d/%m/%Y"), text)
+
+
+def _audio_b64(name: str) -> str:
     path = AUDIO_DIR / name
     if not path.is_file():
         raise FileNotFoundError(f"audio fixture not found: {path}")
@@ -438,13 +471,26 @@ def run_step(ctx: Ctx, scn: Scenario, idx: int, step: Step) -> StepResult:
         body = {"audio_b64": _audio_b64(step.value["file"]), "duration_s": int(step.value.get("duration_s") or DEFAULT_VOICE_SECONDS)}
         ctx.fakes("POST", "/_sim/telegram/voice", body)
         sr.reply, sr.latency_s = _wait_reply(ctx, lambda: _telegram_replies(ctx), base, timeout)
+    elif step.type == "telegram_document":
+        v = step.value
+        _pace_documents(ctx, v)
+        base = len(_telegram_replies(ctx))
+        raw = base64.b64decode(v["content_b64"]) if "content_b64" in v else _expand_days(v["content"], ctx.today()).encode("utf-8")
+        body = {"name": v["name"], "data_b64": base64.b64encode(raw).decode("ascii"), "mime": v.get("mime") or "application/octet-stream"}
+        if v.get("caption"):
+            body["caption"] = v["caption"]
+        ctx.fakes("POST", "/_sim/telegram/document", body)
+        sr.reply, sr.latency_s = _wait_reply(ctx, lambda: _telegram_replies(ctx), base, timeout)
     elif step.type == "telegram_tap":
         msg, data = _tap_button(ctx, step.value)
         if msg is None or data is None:
             what = "no briefing message with a keyboard was sent" if msg is None else f"no {step.value['action']!r} button for item {step.value.get('item')} on it"
+            if step.value.get("study"):
+                what = "no study confirmation (s1: buttons) was sent" if msg is None else f"no {step.value['study']!r} button on the study confirmation"
             sr.failures.append(f"telegram_tap: {what}")
             return sr
         base = len(ctx.fakes("GET", "/_sim/telegram/answers") or [])
+        edits_base = len(ctx.fakes("GET", "/_sim/telegram/text_edits") or [])
         chat = step.value.get("from_chat", ctx.chat_id)
         ctx.fakes("POST", "/_sim/telegram/callback", {"message_id": msg["message_id"], "data": data, "chat_id": chat, "from_id": chat})
         t_end = time.monotonic() + timeout
@@ -456,6 +502,15 @@ def run_step(ctx: Ctx, scn: Scenario, idx: int, step: Step) -> StepResult:
                 answers = (ctx.fakes("GET", "/_sim/telegram/answers") or [])[base:]
                 break
             time.sleep(0.5)
+        if step.value.get("study"):  # the outcome comes as the edited text of the question (after the slow work)
+            edited: list[dict] = []
+            while time.monotonic() < t_end:
+                edited = (ctx.fakes("GET", "/_sim/telegram/text_edits") or [])[edits_base:]
+                if edited:
+                    break
+                time.sleep(0.5)
+            if edited:
+                answers = answers + [{"text": e.get("text", "")} for e in edited]
         if answers:
             sr.reply, sr.latency_s = "\n".join(str(a.get("text", "")) for a in answers), time.monotonic() - t0
         if "telegram_keyboard" in exp:

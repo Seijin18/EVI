@@ -16,7 +16,11 @@ Only the token ``sim-token`` is accepted (401 otherwise, like Telegram).
 * ``answerCallbackQuery`` -> ``answers``; ``editMessageReplyMarkup`` -> ``edits`` and updates the
                   stored ``reply_markup`` of that sent message (``enqueue_callback`` queues a
                   ``callback_query`` update, like a tap on an inline button);
+* ``editMessageText`` -> ``text_edits`` (the original ``sent`` text is kept) and drops the message's keyboard;
 * ``getUpdates`` honours ``allowed_updates`` (a ``callback_query`` is only returned when asked for);
+* ``sendDocument`` (multipart or JSON): recorded in ``sent`` as ``[documento <nome>] <legenda>``
+                  with the file name/size under ``document`` (the bytes are not kept);
+* ``enqueue_document`` queues a private ``document`` message (bytes registered for getFile);
 * ``getFile``     file_path for a file registered by the runner (``register_file``);
 * ``GET /file/bot<token>/<path>`` serves the registered bytes (``file_bytes``);
 * any other method -> 500 naming it (fail loudly).
@@ -70,6 +74,7 @@ class FakeTelegram:
         self.sent: list[dict] = []
         self.answers: list[dict] = []  # answerCallbackQuery calls
         self.edits: list[dict] = []  # editMessageReplyMarkup calls
+        self.text_edits: list[dict] = []  # editMessageText calls {chat_id, message_id, text}
         self._callback_seq = 0
         self._files: dict[str, dict] = {}  # file_id -> {"path", "data", "mime"}
         self._file_seq = 0
@@ -137,13 +142,39 @@ class FakeTelegram:
         )
         return self._update_seq
 
-    def register_file(self, data: bytes, mime: str = "audio/ogg") -> str:
+    def register_file(self, data: bytes, mime: str = "audio/ogg", folder: str = "voice") -> str:
         """Store bytes for getFile/download; returns the file_id."""
         self._file_seq += 1
         file_id = f"SIMFILE{self._file_seq}"
         ext = "oga" if "ogg" in mime else "bin"
-        self._files[file_id] = {"path": f"voice/file_{self._file_seq}.{ext}", "data": bytes(data), "mime": mime}
+        self._files[file_id] = {"path": f"{folder}/file_{self._file_seq}.{ext}", "data": bytes(data), "mime": mime}
         return file_id
+
+    def enqueue_document(
+        self,
+        data: bytes,
+        name: str,
+        chat_id: str | int | None = None,
+        *,
+        mime: str = "application/octet-stream",
+        caption: str | None = None,
+        from_name: str = "Sim User",
+    ) -> int:
+        """Register ``data`` and queue a private ``document`` message (name = ``file_name``)."""
+        file_id = self.register_file(data, mime, folder="documents")
+        uid = self.enqueue("", chat_id, from_name=from_name)
+        msg = self._updates[-1]["message"]
+        del msg["text"]
+        msg["document"] = {
+            "file_name": name,
+            "mime_type": mime,
+            "file_id": file_id,
+            "file_unique_id": f"U{file_id}",
+            "file_size": len(data),
+        }
+        if caption:
+            msg["caption"] = caption
+        return uid
 
     def enqueue_voice(
         self,
@@ -188,6 +219,7 @@ class FakeTelegram:
             "sent": list(self.sent),
             "answers": list(self.answers),
             "edits": list(self.edits),
+            "text_edits": list(self.text_edits),
             "files": sorted(self._files),
             "faults": dict(self._faults),
         }
@@ -223,11 +255,15 @@ class FakeTelegram:
             return self._send_message(params)
         if method == "getFile":
             return self._get_file(params)
+        if method == "sendDocument":
+            return self._send_document(params)
         if method == "answerCallbackQuery":
             self.answers.append(dict(params))
             return 200, _ok(True)
         if method == "editMessageReplyMarkup":
             return self._edit_reply_markup(params)
+        if method == "editMessageText":
+            return self._edit_text(params)
         return 500, {
             "ok": False,
             "error_code": 500,
@@ -300,6 +336,42 @@ class FakeTelegram:
             msg["reply_markup"] = markup
         self.sent.append({**msg, "chat_id": cid, "params": dict(params), "reply_markup": markup if isinstance(markup, dict) else None})
         return 200, _ok(msg)
+
+    def _send_document(self, params: dict) -> tuple[int, dict]:
+        chat_id = params.get("chat_id")
+        doc = params.get("document")
+        if chat_id in (None, "") or not isinstance(doc, dict):
+            return 400, {"ok": False, "error_code": 400, "description": "Bad Request: chat_id and document are required"}
+        self._message_seq += 1
+        try:
+            cid: Any = int(chat_id)
+        except (TypeError, ValueError):
+            cid = chat_id
+        caption = str(params.get("caption") or "")
+        msg = {
+            "message_id": self._message_seq,
+            "from": {"id": BOT_ID, "is_bot": True, "first_name": "EVI Sim", "username": "evi_sim_bot"},
+            "chat": {"id": cid, "type": "private"},
+            "date": int(time.time()),
+            "text": f"[documento {doc.get('filename')}] {caption}".strip(),
+            "document": {"file_name": doc.get("filename"), "file_size": doc.get("size")},
+        }
+        self.sent.append({**msg, "chat_id": cid, "params": {k: v for k, v in params.items() if k != "document"}, "reply_markup": None})
+        return 200, _ok(msg)
+
+    def _edit_text(self, params: dict) -> tuple[int, dict]:
+        try:
+            cid, mid = int(params.get("chat_id")), int(params.get("message_id"))
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error_code": 400, "description": "Bad Request: chat_id and message_id are required"}
+        target = next((m for m in self.sent if m["message_id"] == mid and m["chat_id"] == cid), None)
+        if target is None:
+            return 400, {"ok": False, "error_code": 400, "description": "Bad Request: message to edit not found"}
+        if not params.get("text"):
+            return 400, {"ok": False, "error_code": 400, "description": "Bad Request: message text is empty"}
+        self.text_edits.append({"chat_id": cid, "message_id": mid, "text": str(params["text"])})
+        target["reply_markup"] = None  # editMessageText without a markup removes the keyboard
+        return 200, _ok({k: v for k, v in target.items() if k not in ("params", "chat_id")})
 
     def _edit_reply_markup(self, params: dict) -> tuple[int, dict]:
         try:

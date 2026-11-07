@@ -104,6 +104,7 @@ class FakeGoogle:
     def reset(self) -> None:
         self._calendars: list[dict] = [{"id": "primary@sim.local", "summary": "EVI", "primary": True}]
         self._events: list[dict] = []
+        self._event_cal: dict[str, str] = {}  # event id -> calendar id it was inserted into (seeded events: none)
         self._tasks: list[dict] = []
         self._mail: list[dict] = []
         self._contacts: list[dict] = []
@@ -191,6 +192,7 @@ class FakeGoogle:
             "start": e["start"].get("dateTime") or e["start"].get("date"),
             "end": e["end"].get("dateTime") or e["end"].get("date"),
             "description": e.get("description", ""),
+            "calendar_id": self._event_cal.get(e["id"], ""),
             "raw": e,
         }
 
@@ -269,7 +271,7 @@ class FakeGoogle:
             if method == "GET":
                 return self._events_list(cal, q)
             if method == "POST":
-                return self._events_insert(body)
+                return self._events_insert(body, cal["id"])
             return None
         m = re.fullmatch(r"/calendar/v3/calendars/([^/]+)/events/([^/]+)", p)
         if m and method in ("PATCH", "DELETE"):
@@ -335,6 +337,8 @@ class FakeGoogle:
 
         rows = []
         for e in self._events:
+            if self._event_cal.get(e["id"], cal["id"]) != cal["id"]:  # inserted into another calendar
+                continue
             s, en = bounds(e)
             if tmin and en <= tmin:
                 continue
@@ -345,7 +349,7 @@ class FakeGoogle:
         items = [copy.deepcopy(e) for _, e in rows[:limit]]
         return _json(200, {"kind": "calendar#events", "summary": cal["summary"], "items": items})
 
-    def _events_insert(self, body: dict) -> Response:
+    def _events_insert(self, body: dict, cal_id: str = "") -> Response:
         try:
             tz = _tz()
             st, en = body["start"], body["end"]
@@ -361,6 +365,8 @@ class FakeGoogle:
         except (KeyError, ValueError):
             return _gerr(400, "Invalid start/end")
         self._events.append(ev)
+        if cal_id:
+            self._event_cal[ev["id"]] = cal_id
         self._created["calendar"].append(self._event_view(ev) | {"request": body})
         return _json(200, copy.deepcopy(ev))
 

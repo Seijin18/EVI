@@ -1,0 +1,71 @@
+id: SIM-STUDY-01
+title: Grade por CSV - relatório, ✅ publica só na agenda Estudos (aula e prova com horário), lembretes, briefing do dia e reenvio sem efeito (SCN-STUDY-01, SCN-STUDY-07)
+tags: [study]
+source: synthetic
+clock: D0 07:00
+seed:
+  # the study calendar is a secondary one (…@group.calendar.google.com), never the main one
+  calendars:
+    - {id: "primary@sim.local", summary: "EVI", primary: true}
+    - {id: "estudos@group.calendar.google.com", summary: "Estudos"}
+steps:
+  # deterministic: the .csv is parsed, reported and held as drafts; nothing reaches Google before the ✅
+  - telegram_document:
+      name: grade.csv
+      mime: text/csv
+      content: |
+        disciplina;data;inicio;fim;descricao;tipo;local;curso
+        Metodologia;{D0};19:00;21:00;Revisão bibliográfica;aula;Sala 204;mestrado
+        Estatística;{D10};09:00;11:00;P1;prova;Bloco B;graduacao
+        Estatística;{D12};;;Lista 3;entrega;;graduacao
+    expect:
+      reply_within_s: 30
+      reply_matches: "(?s)3 novas.*0 a remover.*Publicar 3 na agenda Estudos"
+      reply_not_matches: "Erros"
+      telegram_message: {has_keyboard: true, callback_data_matches: "s1:[yn]:[\\w-]+", callback_data_max_bytes: 64}
+      tools_not_called: [schedule_event]
+      calendar: {count: 0}
+      postgres:
+        - {table: study_sessions, where: {status: draft}, count: 3}
+        - {table: reminders, count: 0}
+  - telegram_tap: {study: ok}
+    expect:
+      reply_within_s: 60
+      reply_matches: "Publicado: 2 criada\\(s\\).*1 só registrada.*4 lembrete"
+      calendar:
+        # the class and the exam (with a time) go to Estudos; the delivery has no time: local only
+        by_calendar: {"estudos@group.calendar.google.com": 2, primary: 0}
+        created:
+          - {summary_contains: "Metodologia", start: "D0 19:00", end: "D0 21:00"}
+          - {summary_contains: "Prova: Estatística", start: "D10 09:00", end: "D10 11:00"}
+      postgres:
+        - {table: study_sessions, where: {status: published}, count: 3}
+        - {table: study_sessions, where: {calendar_id: "estudos@group.calendar.google.com"}, count: 2}
+        # prova and entrega: reminders 7 and 1 day before (never the aula)
+        - {table: reminders, where: {created_from: study}, count: 4}
+        - {table: study_reminders, count: 4}
+  # morning briefing of the day: the class line, no material yet
+  - job: briefing
+    expect:
+      reply_within_s: 60
+      reply_matches: "(?s)📚 19:00 Metodologia.*sem material ainda"
+      reply_not_matches: "Prova: Estat"
+      outbound_to_third_parties: 0
+      calendar: {by_calendar: {"estudos@group.calendar.google.com": 2, primary: 0}}
+  # the same CSV again changes nothing: no new events, no question
+  - telegram_document:
+      name: grade.csv
+      mime: text/csv
+      content: |
+        disciplina;data;inicio;fim;descricao;tipo;local;curso
+        Metodologia;{D0};19:00;21:00;Revisão bibliográfica;aula;Sala 204;mestrado
+        Estatística;{D10};09:00;11:00;P1;prova;Bloco B;graduacao
+        Estatística;{D12};;;Lista 3;entrega;;graduacao
+    expect:
+      reply_within_s: 30
+      reply_matches: "(?s)0 novas, 0 alteradas, 0 a remover.*3 sem mudança.*Nada a publicar"
+      telegram_message: {has_keyboard: false}
+      calendar: {count: 2, by_calendar: {"estudos@group.calendar.google.com": 2, primary: 0}}
+      postgres:
+        - {table: study_sessions, where: {status: published}, count: 3}
+        - {table: reminders, where: {created_from: study}, count: 4}
