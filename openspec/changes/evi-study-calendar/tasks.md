@@ -27,7 +27,7 @@
   - Files: `agent/services/telegram_handler.py`, `agent/services/study.py`, `agent/services/telegram_poller.py`, `tests/unit/test_study.py`, `tests/unit/test_telegram_handler.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_study.py tests/unit/test_telegram_handler.py -q`
 
-- [ ] 2.2 Extração de texto (PDF/DOCX/PPTX) e indexação no RAG com metadados de disciplina/data/tipo
+- [x] 2.2 Extração de texto (PDF/DOCX/PPTX) e indexação no RAG com metadados de disciplina/data/tipo
   - SCN-STUDY-06
   - Files: `agent/tools/rag_tool.py`, `agent/services/study.py`, `agent/requirements.txt`, `tests/unit/test_study.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_study.py -q` e `./scripts/evi-test rag`

@@ -1126,6 +1126,7 @@ def save_material(payload: dict, db_mod=None, fetch=None, root: str | None = Non
     if hashlib.sha256(raw).hexdigest() != payload.get("sha"):
         return "O arquivo baixado não confere com o que foi enviado. Reenvie-o. Não guardei nada."
     stage = ["disco"]
+    registered: dict = {}
 
     def register(path: str) -> None:
         stage[0] = "banco"
@@ -1133,6 +1134,7 @@ def save_material(payload: dict, db_mod=None, fetch=None, root: str | None = Non
                                     payload.get("session_key"), len(raw), "telegram", "pendente")
         if mid is None:
             raise _Duplicate()
+        registered.update(id=mid, path=path)
 
     try:
         store_file(raw, payload["sha"], payload["discipline"], payload["date"],
@@ -1144,5 +1146,112 @@ def save_material(payload: dict, db_mod=None, fetch=None, root: str | None = Non
         if stage[0] == "banco":
             return "Não consegui registrar o arquivo. Nada ficou salvo."
         return "Não consegui gravar o arquivo em disco. Não guardei nada."
+    schedule_index({"id": registered.get("id"), "path": registered.get("path"),
+                    "discipline": payload["discipline"], "kind": payload["kind"],
+                    "sha256": payload["sha"], "session_key": payload.get("session_key")}, db)
     return (f"Guardado: {_material_label(payload)} em {sanitize_name(payload['discipline'], 60)} "
             f"{_fmt_date(payload['date'])}.")
+
+
+# ---------------------------------------------------------------------------
+# Indexing of stored material into the RAG (university_notes)
+# ---------------------------------------------------------------------------
+import logging  # noqa: E402
+import threading  # noqa: E402
+
+_log = logging.getLogger(__name__)
+_INDEX_LOCK = threading.Lock()  # at most one indexing at a time (embeddings are the slow part)
+REINDEX_BATCH = 5
+# At most this many chunks (~200k chars) are indexed per file; the rest is dropped. Why:
+# embedding cost on the local Ollama (GTX 1060 3 GB) and, if the embedding provider is a
+# cloud one, how much third-party-file text leaves the machine.
+INDEX_MAX_CHUNKS = 400
+
+
+def _material_date(path: str) -> str:
+    """The class day is the parent directory (``<root>/<slug>/<YYYY-MM-DD>/<file>``)."""
+    day = os.path.basename(os.path.dirname(str(path or "")))
+    try:
+        date.fromisoformat(day)
+        return day
+    except ValueError:
+        return ""
+
+
+def _index(row: dict) -> tuple[str, str]:
+    """-> (status, reason). Never raises."""
+    from langchain_core.documents import Document
+    from services import study_extract
+    from services.soft_fail import soft_fail
+
+    path = row.get("path") or ""
+    res = study_extract.extract_text(path, file_ext(path))
+    if res.error or not res.text.strip():
+        return "sem_indice", res.error or "sem_texto"
+    try:
+        from tools import rag_tool
+
+        meta = {"discipline": sanitize_name(row.get("discipline") or ""),
+                "session_date": _material_date(path), "kind": row.get("kind") or "",
+                "source": sanitize_name(os.path.basename(path)),
+                "material_id": row.get("id"), "sha256": row.get("sha256") or ""}
+        docs = []
+        for page, text in (res.parts or [(None, res.text)]):
+            for chunk in rag_tool.split_text(text):
+                docs.append(Document(page_content=chunk, metadata={**meta, "page": page}))
+        if not docs:
+            return "sem_indice", "sem_texto"
+        capped = len(docs) > INDEX_MAX_CHUNKS
+        rag_tool.index_chunks(docs[:INDEX_MAX_CHUNKS], replace={"material_id": row.get("id")})
+        return "indexado", "texto_truncado_para_indice" if (capped or res.truncated) else ""
+    except Exception as exc:  # embeddings / Qdrant down: the file stays stored, reindexable
+        soft_fail("study.index_material", exc)
+        return "sem_indice", "embedding_indisponivel"
+
+
+def index_material(row: dict, db_mod=None) -> str:
+    """Extract, chunk and index one ``study_material`` row; records and returns the status
+    (``indexado`` | ``sem_indice``). Idempotent: points of the same ``material_id`` are
+    replaced. Runs one at a time; call it from a worker thread, never from the poller."""
+    from services.soft_fail import soft_fail
+
+    with _INDEX_LOCK:
+        status, reason = _index(row)
+    if reason:
+        _log.info("study.index_material id=%s status=%s reason=%s", row.get("id"), status, reason)
+    try:
+        if row.get("id") is not None:
+            _db(db_mod).set_study_material_indexed(row["id"], status)
+    except Exception as exc:
+        soft_fail("study.index_material.status", exc)
+    return status
+
+
+def schedule_index(row: dict, db_mod=None) -> threading.Thread | None:
+    """Fire-and-forget indexing in a daemon thread (the reply to the user is not delayed)."""
+    from services.soft_fail import soft_fail
+
+    def run() -> None:
+        try:
+            index_material(row, db_mod)
+        except Exception as exc:
+            soft_fail("study.schedule_index", exc)
+
+    try:
+        t = threading.Thread(target=run, name="study-index", daemon=True)
+        t.start()
+        return t
+    except Exception as exc:
+        soft_fail("study.schedule_index.start", exc)
+        return None
+
+
+def reindex_pending(limit: int = REINDEX_BATCH, db_mod=None) -> dict:
+    """Retry materials still ``pendente`` or ``sem_indice`` (e.g. after Ollama was down), at
+    most ``limit`` per call so a scheduler can call it periodically. Not wired to any
+    scheduler yet. Returns ``{"tried": n, "indexado": n}``."""
+    db = _db(db_mod)
+    rows = (db.list_study_material(indexed="pendente")
+            + db.list_study_material(indexed="sem_indice"))[:max(0, limit)]
+    done = sum(1 for r in rows if index_material(r, db) == "indexado")
+    return {"tried": len(rows), "indexado": done}

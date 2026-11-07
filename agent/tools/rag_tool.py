@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 from typing import List, Dict, Any
 from langchain_core.tools import tool
@@ -10,6 +11,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, VectorParams
 
 from llm import build_embeddings
+from services.untrusted import wrap_external
 
 # Configuration
 QDRANT_URL = os.getenv("QDRANT_URL", "http://qdrant:6333")
@@ -57,6 +59,29 @@ def extract_and_chunk_pdf(file_path: str) -> List[Dict[str, Any]]:
     return chunks
 
 
+def split_text(text: str) -> List[str]:
+    """Same chunking as PDFs (512/64) for text that did not come from a PDF loader."""
+    return RecursiveCharacterTextSplitter(chunk_size=512, chunk_overlap=64).split_text(text)
+
+
+def index_chunks(chunks: List[Any], replace: Dict[str, Any] | None = None) -> int:
+    """Internal ingest (no ``@guarded_write``): add ``Document`` chunks to the collection.
+
+    ``replace`` ({"material_id": 7}) first deletes the points whose metadata matches, so
+    re-indexing the same material replaces instead of duplicating. Raises when the vector
+    store / embeddings are unavailable (callers decide the fallback)."""
+    store = _get_vector_store()
+    if replace:
+        from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+        flt = Filter(must=[FieldCondition(key=f"metadata.{k}", match=MatchValue(value=v))
+                           for k, v in replace.items()])
+        qdrant_client.delete(collection_name=COLLECTION_NAME, points_selector=flt)
+    if chunks:
+        store.add_documents(chunks)
+    return len(chunks)
+
+
 @tool
 @guarded_write
 def ingest_university_pdf(file_path: str) -> str:
@@ -73,7 +98,7 @@ def ingest_university_pdf(file_path: str) -> str:
             return f"No text could be extracted from {file_path}"
 
         # Generate embeddings and upload
-        _get_vector_store().add_documents(chunks)
+        index_chunks(chunks)
 
         return f"Successfully ingested {len(chunks)} chunks from {os.path.basename(file_path)}."
     except Exception as e:
@@ -102,6 +127,12 @@ def ingest_university_folder(
     return "\n".join(results)
 
 
+def _short_date(iso: Any) -> str:
+    """'2026-11-12' -> '12/11' (anything else is returned as-is, '' when empty)."""
+    m = re.match(r"^\d{4}-(\d{2})-(\d{2})$", str(iso or ""))
+    return f"{m.group(2)}/{m.group(1)}" if m else str(iso or "")
+
+
 @tool
 def query_university_notes(query: str, top_k: int = 3) -> str:
     """
@@ -118,10 +149,20 @@ def query_university_notes(query: str, top_k: int = 3) -> str:
         results = []
         for doc in docs:
             text = doc.page_content
-            source = os.path.basename(doc.metadata.get("source", "Unknown"))
-            page = doc.metadata.get("page", "Unknown")
+            meta = doc.metadata
+            source = os.path.basename(meta.get("source", "Unknown"))
+            page = meta.get("page", "Unknown")
 
-            results.append(f"[Source: {source}, Page: {page}]\n{text}")
+            if meta.get("discipline") or meta.get("session_date") or meta.get("kind"):
+                head = " · ".join(str(x) for x in (
+                    meta.get("discipline"), _short_date(meta.get("session_date")),
+                    meta.get("kind")) if x)
+                pg = f" p.{page}" if page not in (None, "Unknown") else ""
+                header = f"[{head} · {source}{pg}]"
+            else:
+                header = f"[Source: {source}, Page: {page}]"
+            # header too: file name / discipline are third-party strings (nothing outside the block)
+            results.append(wrap_external(f"{header}\n{text}", "documento", 1400))
 
         return "\n\n---\n\n".join(results)
     except Exception as e:

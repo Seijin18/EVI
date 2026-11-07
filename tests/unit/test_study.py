@@ -924,6 +924,15 @@ PDF = b"%PDF-1.4 fake slides"
 SHA = hashlib.sha256(PDF).hexdigest()
 
 
+_REAL_SCHEDULE = study.schedule_index
+
+
+@pytest.fixture(autouse=True)
+def _no_background_index(monkeypatch):
+    """save_material schedules RAG indexing in a thread; keep the other tests deterministic."""
+    monkeypatch.setattr(study, "schedule_index", lambda row, db=None: None)
+
+
 class MatDb(FakeDb):
     fail_add = False
 
@@ -1340,3 +1349,64 @@ def test_failed_write_or_register_removes_dirs_created_now_only(tmp_path):
     assert sorted(p.name for p in root.iterdir()) == ["metodologia"]  # pre-existing kept
     assert [p.name for p in (root / "metodologia").iterdir()] == ["2026-11-01"]
     assert (root / "metodologia" / "2026-11-01" / "k.pdf").read_bytes() == b"keep"
+
+
+def test_save_material_schedules_indexing_with_the_registered_row(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(study, "schedule_index", lambda row, db=None: seen.append(row))
+    db = MatDb()
+    key = _class(db, "Estatística", "2026-11-07")
+    [r] = study.receive_material(_info(), "42", db, _fetcher(), now=NOW)
+    _mtap(db, r, root=str(tmp_path))
+    [row] = seen
+    assert row["id"] == 1 and row["sha256"] == SHA and row["discipline"] == "Estatística"
+    assert row["kind"] == "leitura" and row["session_key"] == key
+    assert row["path"].endswith(os.path.join("estatistica", "2026-11-07", "slides.pdf"))
+
+
+def test_indexing_runs_in_a_daemon_thread_and_does_not_block_save_material(tmp_path, monkeypatch):
+    import threading
+
+    gate, started = threading.Event(), threading.Event()
+
+    def slow(row, db_mod=None):
+        started.set()
+        gate.wait(10)
+        return "indexado"
+
+    monkeypatch.setattr(study, "schedule_index", _REAL_SCHEDULE)
+    monkeypatch.setattr(study, "index_material", slow)
+    db = MatDb()
+    _class(db, "Estatística", "2026-11-07")
+    [r] = study.receive_material(_info(), "42", db, _fetcher(), now=NOW)
+    try:
+        out = _mtap(db, r, root=str(tmp_path))
+        assert out.text.startswith("Guardado")  # returned while indexing is still blocked
+        assert started.wait(5) and not gate.is_set()
+        t = [t for t in threading.enumerate() if t.name == "study-index"]
+        assert t and t[0].daemon
+    finally:
+        gate.set()
+        for t in threading.enumerate():
+            if t.name == "study-index":
+                t.join(5)
+
+
+def test_failing_index_is_sem_indice_and_a_crashing_thread_is_swallowed(monkeypatch):
+    class D:
+        status = None
+
+        def set_study_material_indexed(self, mid, status):
+            self.status = status
+
+    d = D()
+    monkeypatch.setattr(study, "_index", lambda row: ("sem_indice", "embedding_indisponivel"))
+    assert study.index_material({"id": 1, "path": "x"}, d) == "sem_indice" and d.status == "sem_indice"
+
+    def boom(row, db_mod=None):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(study, "index_material", boom)
+    th = _REAL_SCHEDULE({"id": 1}, d)
+    th.join(5)  # the exception did not escape the thread
+    assert not th.is_alive()
