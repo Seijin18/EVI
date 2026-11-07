@@ -1513,6 +1513,24 @@ def insert_turn(
     return turn_id
 
 
+def set_turn_judge(turn_id: int, judge: Dict[str, Any]) -> None:
+    """Store the answer-judge verdict on a turn: integers 1-5 per dimension plus the short model
+    name, nothing else (no text)."""
+    import json
+
+    clean: Dict[str, Any] = {}
+    for k in ("groundedness", "correctness", "completeness", "clarity"):
+        v = judge.get(k)
+        if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 5:
+            return  # incomplete/invalid verdict: store nothing
+        clean[k] = v
+    clean["model"] = str(judge.get("model") or "")[:40]
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE turn_log SET judge = %s::jsonb WHERE id = %s", (json.dumps(clean), int(turn_id)))
+        conn.commit()
+
+
 def capabilities_used_since(since) -> set[str]:
     """Markers of what the user's real (non-test, non-scheduled) turns used since ``since``: the names of
     the tools that ran (not failed) and ``input_kind:<kind>`` (voice, button, ...)."""

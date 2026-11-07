@@ -54,6 +54,11 @@ DEFAULTS: dict[str, dict[str, str]] = {
         "provider": "openrouter",
         "model": "google/gemma-4-26b-a4b-it,qwen/qwen3.8-27b",
     },
+    # Answer judge (evi-answer-validation): a family different from the Gemini answerer.
+    "ANSWER_JUDGE": {
+        "provider": "openrouter",
+        "model": "qwen/qwen3.8-27b",
+    },
 }
 
 

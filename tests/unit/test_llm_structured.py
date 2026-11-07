@@ -289,3 +289,10 @@ def test_contact_name_hint_default_and_env_override(monkeypatch):
     monkeypatch.setenv("EVI_LLM_TASK_CONTACT_NAME_HINT_PROVIDER", "ollama")
     monkeypatch.setenv("EVI_LLM_TASK_CONTACT_NAME_HINT_MODEL", "x:1b")
     assert ls._resolve("CONTACT_NAME_HINT") == ("ollama", ["x:1b"])
+
+
+def test_answer_judge_default_and_env_override(monkeypatch):
+    assert ls.DEFAULTS["ANSWER_JUDGE"]["provider"] == "openrouter"
+    assert ls._resolve("ANSWER_JUDGE") == ("openrouter", ["qwen/qwen3.8-27b"])
+    monkeypatch.setenv("EVI_LLM_TASK_ANSWER_JUDGE_MODEL", "other/model")
+    assert ls._resolve("ANSWER_JUDGE") == ("openrouter", ["other/model"])

@@ -653,3 +653,135 @@ def test_promise_report_has_interval_and_lower_bound_gate(monkeypatch):
     assert ev.run("synthetic", "openrouter", ["m1"], min_lower_bound=0.99, out=lambda _s: None) == 1
     assert ev.main(["promise", "--model", "m1", "--min-lower-bound", "0.99"]) == 1
     assert ev.main(["promise", "--model", "m1"]) == 0
+
+
+# --- blind label sheet / kappa (evi-answer-validation 2.2) ---------------------------------
+
+import csv as _csv  # noqa: E402
+import stat  # noqa: E402
+
+from testing.llm_eval import agreement as ag  # noqa: E402
+
+
+def _sheet(tmp_path, suite="debt", seed=1, n=None):
+    out = tmp_path / "s.csv"
+    key_path, count = ag.write_sheet(suite, out, seed, n)
+    return out, key_path, count
+
+
+def _fill(out, key_path, suite, flips=()):
+    """Fill the sheet with the dataset labels, flipping the given case ids."""
+    key = json.loads(key_path.read_text())["key"]
+    gold = {c["id"]: ag.SUITES[suite].label(c) for c in ag.load_cases(suite)}
+    rows = list(_csv.DictReader(out.open(encoding="utf-8")))
+    for r in rows:
+        cid = key[r["id_embaralhado"]]
+        lab = gold[cid]
+        r["rotulo"] = ("nao" if lab == "sim" else "sim") if cid in flips else lab
+    with out.open("w", newline="", encoding="utf-8") as fh:
+        w = _csv.DictWriter(fh, fieldnames=["id_embaralhado", "entrada", "rotulo"])
+        w.writeheader()
+        w.writerows(rows)
+    return key
+
+
+@pytest.mark.parametrize("suite", ["debt", "task", "promise"])
+def test_label_sheet_is_blind_shuffled_and_reproducible(tmp_path, suite):
+    out, key_path, count = _sheet(tmp_path, suite, seed=3)
+    rows = list(_csv.DictReader(out.open(encoding="utf-8")))
+    assert len(rows) == count > 0
+    assert list(rows[0]) == ["id_embaralhado", "entrada", "rotulo"]
+    assert all(r["rotulo"] == "" and r["entrada"] for r in rows)
+    text = out.read_text(encoding="utf-8")
+    assert not any(c["id"] in text for c in ag.load_cases(suite))
+    key = json.loads(key_path.read_text())["key"]
+    assert list(key.values()) != sorted(key.values())  # shuffled
+    out2 = tmp_path / "s2.csv"
+    ag.write_sheet(suite, out2, 3)
+    assert out2.read_text(encoding="utf-8") == text
+    out3 = tmp_path / "s3.csv"
+    ag.write_sheet(suite, out3, 4)
+    assert out3.read_text(encoding="utf-8") != text
+
+
+def test_label_sheet_key_is_0600_and_n_limits(tmp_path):
+    out, key_path, count = _sheet(tmp_path, n=5)
+    assert count == 5
+    assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
+    assert len(json.loads(key_path.read_text())["key"]) == 5
+
+
+def test_kappa_perfect_agreement_and_disagreements_by_id(tmp_path):
+    out, key_path, _ = _sheet(tmp_path)
+    _fill(out, key_path, "debt")
+    res = ag.compute("debt", out, key_path)
+    assert res["agreement"] == 1 and res["kappa"] == pytest.approx(1.0) and res["disagreements"] == []
+    flips = {c["id"] for c in ag.load_cases("debt")[:3]}
+    _fill(out, key_path, "debt", flips)
+    res = ag.compute("debt", out, key_path)
+    assert set(res["disagreements"]) == flips
+    report = ag.format_report(res)
+    assert all(i in report for i in flips)
+    assert "Concordância bruta" in report and "κ de Cohen" in report
+
+
+def test_kappa_hand_computed_and_chance():
+    # 50/50 on both sides, 40 of 50 agree: p_o=.8, p_e=.5 -> .6
+    a = ["sim"] * 25 + ["nao"] * 25
+    b = ["sim"] * 20 + ["nao"] * 5 + ["nao"] * 20 + ["sim"] * 5
+    p_o, k = ag.cohen_kappa(a, b)
+    assert p_o == pytest.approx(0.8) and k == pytest.approx(0.6)
+    # chance-level agreement
+    a = ["sim", "sim", "nao", "nao"]
+    b = ["sim", "nao", "sim", "nao"]
+    assert ag.cohen_kappa(a, b)[1] == pytest.approx(0.0)
+
+
+def test_kappa_undefined_when_pe_is_one():
+    p_o, k = ag.cohen_kappa(["sim"] * 4, ["sim"] * 4)
+    assert p_o == 1 and k is None
+    assert "indefinido" in ag.format_report(
+        {"n": 4, "skipped": 0, "agreement": 1.0, "kappa": None, "disagreements": []})
+
+
+def test_interpretation_bands():
+    assert [ag.interpret(x) for x in (0.2, 0.5, 0.7, 0.9)] == ["fraca", "moderada", "substancial", "quase perfeita"]
+
+
+def test_empty_labels_are_ignored(tmp_path):
+    out, key_path, count = _sheet(tmp_path)
+    _fill(out, key_path, "debt")
+    rows = list(_csv.DictReader(out.open(encoding="utf-8")))
+    rows[0]["rotulo"] = ""
+    rows[1]["rotulo"] = "  "
+    with out.open("w", newline="", encoding="utf-8") as fh:
+        w = _csv.DictWriter(fh, fieldnames=["id_embaralhado", "entrada", "rotulo"])
+        w.writeheader()
+        w.writerows(rows)
+    res = ag.compute("debt", out, key_path)
+    assert res["skipped"] == 2 and res["n"] == count - 2
+
+
+def test_format_errors_are_clear_not_exceptions(tmp_path, capsys):
+    out, key_path, _ = _sheet(tmp_path)
+    bad = tmp_path / "bad.csv"
+    bad.write_text("id_embaralhado,entrada\nc001,x\n", encoding="utf-8")
+    assert ag.main(["kappa", "debt", str(bad), "--key", str(key_path)]) == 2
+    assert "colunas faltando" in capsys.readouterr().err
+    bad.write_text("id_embaralhado,entrada,rotulo\nc001,x,talvez\n", encoding="utf-8")
+    assert ag.main(["kappa", "debt", str(bad), "--key", str(key_path)]) == 2
+    assert "rótulo desconhecido" in capsys.readouterr().err
+    bad.write_text("id_embaralhado,entrada,rotulo\nzzz,x,sim\n", encoding="utf-8")
+    assert ag.main(["kappa", "debt", str(bad), "--key", str(key_path)]) == 2
+    assert ag.main(["kappa", "debt", str(tmp_path / "nope.csv")]) == 2
+    assert ag.main(["kappa", "nope", str(bad)]) == 2
+    assert ag.main(["kappa", "debt", str(bad), "--key", str(tmp_path / "nokey.json")]) == 2
+    capsys.readouterr()
+
+
+def test_cli_main_roundtrip(tmp_path, capsys):
+    assert ag.main(["label-sheet", "task", "--out", "sheet.csv", "--seed", "2", "--n", "6"], str(tmp_path)) == 0
+    sheet = tmp_path / "sheet.csv"
+    _fill(sheet, tmp_path / "sheet.csv.key.json", "task")
+    assert ag.main(["kappa", "task", "sheet.csv"], str(tmp_path)) == 0
+    assert "Concordância bruta: 6/6" in capsys.readouterr().out

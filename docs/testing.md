@@ -297,6 +297,21 @@ Tiers legados (ainda válidos):
 pytest tests/unit/test_commitment_tools.py -q
 ```
 
+### Rotulagem cega e κ
+
+Para checar se os rótulos dos datasets (`debt`, `task`, `promise`) se sustentam com um anotador independente:
+
+```bash
+./scripts/evi-test llm-eval label-sheet debt --n 40 --seed 1 --out data/eval/debt_sheet.csv
+# preencha a coluna `rotulo` (sim/nao) sem olhar o dataset; linhas vazias são ignoradas
+./scripts/evi-test llm-eval kappa debt data/eval/debt_sheet.csv
+```
+
+O CSV traz só `id_embaralhado`, `entrada` e `rotulo` (ordem embaralhada por `--seed`, sem rótulo esperado
+nem id original). A chave (`<csv>.key.json`, modo 0600) fica à parte; `kappa` a lê (ou `--key FILE`) e
+imprime concordância bruta, κ de Cohen (<0,4 fraca, 0,4–0,6 moderada, 0,6–0,8 substancial, >0,8 quase
+perfeita) e os ids divergentes (nunca o texto). Offline, sem LLM.
+
 ## WhatsApp logs
 
 ```bash

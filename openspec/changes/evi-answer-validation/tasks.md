@@ -22,14 +22,14 @@
   - Files: `agent/testing/llm_eval/stats.py`, `agent/testing/llm_eval/debt.py`, `agent/testing/llm_eval/task.py`, `agent/testing/llm_eval/promise.py`, `tests/unit/test_llm_eval.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_llm_eval.py -q` e `./scripts/evi-test llm-eval debt --model <M1,M2>`
 
-- [ ] 2.2 `llm-eval label-sheet` (CSV cego, embaralhado) e `llm-eval kappa` (κ de Cohen contra o dataset); `docs/testing.md`
+- [x] 2.2 `llm-eval label-sheet` (CSV cego, embaralhado) e `llm-eval kappa` (κ de Cohen contra o dataset); `docs/testing.md`
   - SCN-VAL-06
   - Files: `agent/testing/llm_eval/agreement.py`, `agent/testing/cli.py`, `tests/unit/test_llm_eval.py`, `docs/testing.md`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_llm_eval.py -q`
 
 ## 3. Juiz amostral das respostas
 
-- [ ] 3.1 Tarefa `ANSWER_JUDGE` (família ≠ respondente), `answer_judge.py` (entrada com `wrap_external`, notas 1–5), amostragem `EVI_ANSWER_JUDGE_RATE` em thread depois do envio, grava só inteiros em `turn_log.judge`; nunca em teste/agendado/encaminhado
+- [x] 3.1 Tarefa `ANSWER_JUDGE` (família ≠ respondente), `answer_judge.py` (entrada com `wrap_external`, notas 1–5), amostragem `EVI_ANSWER_JUDGE_RATE` em thread depois do envio, grava só inteiros em `turn_log.judge`; nunca em teste/agendado/encaminhado
   - SCN-VAL-07
   - Files: `agent/services/answer_judge.py`, `agent/services/llm_structured.py`, `agent/main.py`, `agent/db.py`, `tests/unit/test_answer_judge.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_answer_judge.py tests/unit/test_llm_structured.py -q`

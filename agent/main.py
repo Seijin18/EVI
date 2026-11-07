@@ -321,7 +321,7 @@ def _chat_impl(
         end_turn(token)
         # The check ran inside _chat_turn (before persisting, so `rewrite` can swap the reply).
         validation = getattr(collector, "validation", None)
-        record_turn(
+        turn_id = record_turn(
             collector,
             session_id=session_id,
             channel=channel,
@@ -332,6 +332,27 @@ def _chat_impl(
             is_test=is_test,
             validation=validation,
         )
+        _maybe_judge(turn_id, collector, request.message, reply, channel, is_test, forwarded, session_id)
+
+
+def _maybe_judge(turn_id, collector, user_text, reply, channel, is_test, forwarded, session_id) -> None:
+    """Sampled answer judge, after the turn is stored: a daemon thread, the reply never waits.
+    Never raises."""
+    try:
+        from services.answer_judge import maybe_judge
+        from services.turn_log import is_test_session
+
+        maybe_judge(
+            turn_id,
+            user_message=user_text,
+            reply=reply,
+            tools=getattr(collector, "judge_tools", None),
+            channel=channel,
+            is_test=is_test or is_test_session(session_id) or bool(getattr(collector, "is_test", False)),
+            forwarded=forwarded,
+        )
+    except Exception as exc:
+        soft_fail("main.chat_impl.answer_judge", exc)
 
 
 def _validate_reply(ai_content: str, output_messages: list, user_text: str, collector):
@@ -423,6 +444,12 @@ def _chat_turn(request: ChatRequest, session_id: str, collector) -> Dict[str, An
             ai_content, output_messages, request.message, collector
         )
         ai_content = _append_delete_preview(ai_content, collector)
+        try:  # in-memory evidence for the sampled judge (never stored)
+            from services.answer_judge import tool_summary
+
+            collector.judge_tools = tool_summary(output_messages)
+        except Exception as exc:
+            soft_fail("main.chat_turn.judge_tools", exc)
 
         tool_audit = summarize_tool_calls(output_messages)
         persist_tool_snapshots(session_id, output_messages)
