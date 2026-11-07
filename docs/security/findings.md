@@ -26,8 +26,8 @@ Status: `aberto` · `corrigido (<task/data>)` · `em correção (<task>)` · `BA
 | crítico | 1 | — (F1 corrigido) |
 | alto | 3 | todos corrigidos (F2, F5, F6) |
 | médio | 9 | ver tabela |
-| baixo | 11 | F18, F20, F22 (BACKLOG); F13, F29 e F33 corrigidos |
-| info | 9 | ver tabela (F30–F32 aceitos) |
+| baixo | 14 | F18, F20, F22 (BACKLOG); F13, F29 e F33 corrigidos |
+| info | 11 | ver tabela (F30–F32 aceitos) |
 
 ## Achados
 
@@ -210,3 +210,21 @@ chave GPG e instalar os timers). Novos achados:
   para a mesma chave pública não é detectável sem a privada.
 - **F48 (info, aceito):** com o host desligado ou `make down` o watchdog não roda e não há alerta de backup
   atrasado; lacuna documentada no runbook.
+
+## Atualização de 2026-11-07 — `evi-answer-validation` (task 4.1)
+
+Revisão leve (modelo de ameaças §12). Novos achados:
+
+- **F49 (baixo, aceito):** o juiz amostral envia trechos de e-mail/agenda/contatos de terceiros ao OpenRouter
+  (~10 % dos turnos). Aceito pela decisão de ZDR + teto; mitigado por provedor forçado com `zdr`/`data_collection=deny`,
+  amostragem, truncagem (1500×8), redação de tokens/chaves e `wrap_external`. A nota pode ser manipulada por
+  terceiros, mas só afeta métricas.
+- **F50 (baixo, documentado):** teto inconsistente: o código aplica US$ 0,10/dia por tarefa-soma e o texto da decisão
+  diz US$ 5/mês. O código é mais restritivo no dia; não há trava mensal.
+- **F51 (info, mitigado):** falsos positivos do verificador podem trocar uma resposta correta se o `rewrite` for
+  ligado. Desligado por padrão; só `action_without_tool` de 1ª pessoa sem escrita bem-sucedida; ligar só após a janela
+  de medição.
+- **F52 (baixo, mitigado):** o override de simulação por arquivo no workspace depende de `EVI_SIM=1`; mitigado por
+  exigir `EVI_WORKSPACE` em `/tmp/evi-sim-*`.
+- **F53 (info, limitação funcional):** o verificador não cobre mentiras sem verbo de ação nem dados inventados em
+  texto sem datas/números.

@@ -229,6 +229,37 @@ globals, memória de contatos, workspace e o `.env`: o conjunto reúne quase tod
 - O destino extra (`EVI_BACKUP_EXTRA_DIR`) não tem cifra física adicional além do GPG.
 - Integridade sem assinatura (F47); lacuna do alerta com host desligado (F48).
 
+## 12. Validação das respostas (evi-answer-validation)
+
+Revisão leve (task 4.1, 2026-11-07). Nova saída de tool → LLM externo, em amostra, com dados do usuário e de
+terceiros. Achados F49–F53 em [`findings.md`](findings.md). Sem rota, porta, segredo ou container novo.
+
+**Ativos.** A resposta do chat; as saídas de tools do turno (e-mails, agenda, contatos: dados pessoais e de
+terceiros); `turn_log.validation` e `turn_log.judge`.
+
+**Fronteiras.** O verificador determinístico roda em memória, dentro do processo. Só o juiz amostral cruza
+a fronteira, rumo ao OpenRouter.
+
+**Controles implementados.**
+
+- Verificador só em memória; no banco vai apenas o TIPO da flag, nunca trechos.
+- `rewrite` desligado por padrão; quando ligado, só reescreve `action_without_tool` de 1ª pessoa e só se nenhuma
+  escrita deu certo, com a prévia de exclusão sempre anexada.
+- Override de simulação só com `EVI_SIM=1` e `EVI_WORKSPACE` em `/tmp/evi-sim-*`.
+- Juiz: provedor FORÇADO a `openrouter` com `zdr`/`data_collection=deny`; ~10 % dos turnos; só abaixo de 50 % do
+  teto diário de LLM; fora do caminho da resposta; só o turno atual; trechos truncados (1500×8) e redação de
+  tokens/chaves; `wrap_external` em toda entrada; só notas inteiras são gravadas; turnos encaminhados, agendados,
+  de teste e de simulação são pulados; nenhum código decide algo com a nota.
+
+**Riscos residuais.**
+
+- Trechos de e-mail/agenda/contatos de terceiros vão a um provedor externo com ZDR em ~10 % dos turnos (F49).
+- Terceiros podem manipular a nota do juiz; só afeta métricas (F49).
+- Falsos positivos do verificador; com `rewrite` ligado poderiam trocar uma resposta correta (F51).
+- Teto: o código aplica US$ 0,10/dia por tarefa-soma; a decisão documentada diz US$ 5/mês (F50).
+- Override de simulação por arquivo no workspace depende de `EVI_SIM` (F52).
+- O verificador não cobre mentiras sem verbo de ação nem dados inventados sem datas/números (F53).
+
 ## Hipóteses da revisão (2.3) — resultados
 
 Validadas em 2026-10-13 (task 2.3); evidência detalhada em [`findings.md`](findings.md).
