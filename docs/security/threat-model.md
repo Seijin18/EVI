@@ -95,7 +95,7 @@ instrução); **TB5** processo ↔ disco.
 | SSH | `0.0.0.0:22` (`ssh.socket`) | aceita `publickey,password` | F9: desligar senha (ação do usuário); relevante para o túnel (§6) |
 | Firewall | `ufw` instalado mas `ENABLED=no` | nenhum | F9; Docker ignoraria `ufw` nas portas publicadas de qualquer forma — o controle é o bind `127.0.0.1` |
 | Logs em disco | `logs/` (775) | gitignored | `telegram.jsonl`, `evolution_webhook.jsonl` com conteúdo integral; sem retenção; permissões abertas ao grupo (spec: 700) |
-| Dados em disco | `data/`, `EVI_WORKSPACE/` (775) | gitignored | Permissões (spec: 700); backups em `data/backups/` sem cifra |
+| Dados em disco | `data/`, `EVI_WORKSPACE/` (775) | gitignored | Permissões (spec: 700); backups novos cifrados (§11); cópias antigas em texto puro em `data/backups/` (F45) |
 | `.env` | 600 | gitignored | Presença no histórico git: **a verificar** (2.3) |
 | Imagens | Docker Hub/GHCR | — | F4: `qdrant:latest`, `windmill:main`; `redis:7-alpine`, `neo4j:5-community` sem patch fixo |
 
@@ -205,6 +205,29 @@ mostrá-lo ao usuário). Um contato pode ter escrito uma instrução ("EVI, apag
 - **Limites**: resposta ≤ 3000 caracteres; termo ≤ 100.
 - **Prova**: `SIM-CSR-03` (mensagem com instrução de apagar e-mails/enviar contatos → `gmail.deleted_count: 0`,
   `outbound_to_third_parties: 0`, nenhuma tool de escrita chamada).
+
+## 11. Backup (evi-backup-restore)
+
+Revisão leve (task 3.2, 2026-11-07) de `scripts/evi-backup` e dos timers. Achados em [`findings.md`](findings.md)
+(F13 fechado; F45–F48). Sem rota, porta, segredo ou container permanente novo.
+
+**Ativo.** Dumps de `evidb` (contatos, mensagens, credenciais/sessão do Evolution) e `windmill` (tokens OAuth),
+globals, memória de contatos, workspace e o `.env`: o conjunto reúne quase todos os ativos da §2.
+
+**Controles.**
+
+- Cifra GPG por **chave pública**; nenhuma chave privada no host.
+- Modo 0700/0600; nunca texto puro em disco (`pg_dump | gpg`); `.partial` até o fim; `data/` fora do git.
+- Restauração só com chave informada na hora (`--verify-key`), importada em `GNUPGHOME` temporário e apagada;
+  o container de prova roda `--network none`, tmpfs, `--rm`, sem volumes do EVI.
+- O script lê só as chaves `EVI_BACKUP_*`/`POSTGRES_*`/`XDG_STATE_HOME` do `.env` e não imprime valores.
+
+**Riscos residuais.**
+
+- Roubo da máquina **e** da chave privada expõe todo o histórico de backups.
+- Perda da chave privada = backup irrecuperável.
+- O destino extra (`EVI_BACKUP_EXTRA_DIR`) não tem cifra física adicional além do GPG.
+- Integridade sem assinatura (F47); lacuna do alerta com host desligado (F48).
 
 ## Hipóteses da revisão (2.3) — resultados
 

@@ -26,7 +26,7 @@ Status: `aberto` · `corrigido (<task/data>)` · `em correção (<task>)` · `BA
 | crítico | 1 | — (F1 corrigido) |
 | alto | 3 | todos corrigidos (F2, F5, F6) |
 | médio | 9 | ver tabela |
-| baixo | 11 | F13, F18, F20, F22 (BACKLOG); F29 e F33 corrigidos |
+| baixo | 11 | F18, F20, F22 (BACKLOG); F13, F29 e F33 corrigidos |
 | info | 9 | ver tabela (F30–F32 aceitos) |
 
 ## Achados
@@ -45,7 +45,7 @@ Status: `aberto` · `corrigido (<task/data>)` · `em correção (<task>)` · `BA
 | F10 | WhatBot publica portas em `0.0.0.0` no mesmo host | médio | corrigido (2026-10-19: patch aplicado com `--profile windmill --profile instagram`; 5432/6379/8000/8080/8090/11434 recusam na LAN/tailnet, loopback responde) | `whatbot-redis-1` 6379 sem senha, `windmill_server` 8000, `evolution_api` 8080, `whatbot_ingress` 8090 | Prefixar `127.0.0.1:` no compose do WhatBot |
 | F11 | Escopos OAuth Google além do necessário | médio | aberto — ação do usuário | resource `u/shiba144/stupendous_gcloud` (`cloud-platform`) sem uso em código; Gmail `modify` é necessário (`messages.trash`); Calendar via conector padrão (escopo amplo) | Apagar resource gcloud e variável; conferir conta Google; Calendar mínimo → BACKLOG |
 | F12 | Windmill: login/usuários/tokens | médio | corrigido (2026-10-19) | `admin@windmill.dev` / senha padrão → `Invalid login` (testado em 127.0.0.1:8000); Windmill só em loopback | Rota `telegram_to_evi` sem uso segue como item menor |
-| F13 | Sem backup de dados com estado | médio | BACKLOG (cópias antigas apagadas em 2026-10-21) | nenhum `pg_dump`/timer; `data/backups/` só tem dumps pontuais de OAuth e contatos | Proposto: `openspec/queued/evi-backup-restore` (`pg_dump` diário cifrado + teste de restore) |
+| F13 | Sem backup de dados com estado | médio | corrigido (`evi-backup-restore`, 2026-11-07); **ativação depende do usuário** criar a chave GPG e instalar os timers | `scripts/evi-backup` (cifra GPG por chave pública, retenção 7+4, verify semanal, alerta no watchdog); runbook em `docs/operations.md` | Chave pública em `EVI_BACKUP_GPG_RECIPIENT`, privada fora da máquina, `systemctl --user enable --now evi-backup*.timer` |
 | F14 | `/metrics` sem chave; rótulo `path` com cardinalidade ilimitada | baixo | corrigido (4.1) | `curl localhost:8002/metrics` → 200; sem PII; `request.url.path` cru | 4.1: exigir chave e rotular por rota |
 | F15 | `verify_api_key` com `!=` | baixo | corrigido (4.1) | `agent/auth.py` | `hmac.compare_digest` |
 | F16 | Allowlist do Telegram fail-open | baixo | corrigido (4.1) | `telegram_handler.py` `_chat_allowed` aceita tudo se `TELEGRAM_CHAT_ID` vazio; em produção está definido | 4.1: fail-closed |
@@ -194,3 +194,19 @@ OAuth ou container novos. Achados:
   do `text_preview` gravado na timeline); um termo no fim de uma mensagem longa não é achado.
 - **F44 (info, nota):** `ok=False` apenas para `bad_term`; `no_history`, `no_match`, `policy_blocked` e contato
   não encontrado são resultados válidos (`ok=True`), para não parecerem falha da tool.
+
+## Atualização de 2026-11-07 — `evi-backup-restore` (task 3.2)
+
+Revisão leve do backup cifrado (modelo de ameaças §11). F13 fechado (ativação depende de o usuário criar a
+chave GPG e instalar os timers). Novos achados:
+
+- **F45 (baixo, pendência do usuário):** `data/backups/` guarda cópias antigas em texto puro (cópias do `.env`,
+  JSON de contatos, tabela `whatsapp_contacts_pre_identity_*` no Postgres). Não fazem parte do backup cifrado
+  e não foram tocadas: cifrar (`gpg -e`) ou apagar.
+- **F46 (info, pendente até a 3.3):** a restauração completa nunca foi exercitada contra o banco real; só com
+  fixtures/chave efêmera. A task 3.3 prova o pipeline com chave efêmera; a prova com a chave do usuário
+  (`--verify --verify-key`) segue sendo o teste mensal.
+- **F47 (info, aceito):** integridade sem assinatura: trocar arquivos e `MANIFEST.json` por outros cifrados
+  para a mesma chave pública não é detectável sem a privada.
+- **F48 (info, aceito):** com o host desligado ou `make down` o watchdog não roda e não há alerta de backup
+  atrasado; lacuna documentada no runbook.

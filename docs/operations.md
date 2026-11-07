@@ -120,6 +120,125 @@ EVI_SOURCE_ALERTS_ENABLED=false scripts/evi-watchdog --dry-run   # só o health 
 Teste induzido: `docker compose stop agent-api`, esperar ~2 min (chega o alerta, uma vez),
 `docker compose start agent-api` (chega "voltou", uma vez).
 
+## Backup e restauração (`scripts/evi-backup`)
+
+Backup diário **cifrado** (GPG, chave pública) do estado do EVI. Só roda com destinatário configurado;
+nunca grava dump em texto puro em disco (`pg_dump | gpg > arquivo.gpg`).
+
+**Entra** (em `data/backups/daily/AAAAMMDD-HHMM/`, diretório 0700, arquivos 0600, mais `MANIFEST.json`):
+`evidb.dump.gpg` (banco do agente **e** as tabelas do Evolution — não existe banco `evolution`),
+`windmill.dump.gpg`, `globals.sql.gpg` (papéis do Postgres), `contact_memory.tar.gpg` e `workspace.tar.gpg`
+(`data/contact_memory` e `EVI_WORKSPACE`, tarados **dentro** do `agent-api`) e `env.gpg` (o `.env`).
+**Fica de fora**: `watched_folders/`, `logs/`, `data/payload_shapes`, Qdrant, Neo4j e `data/backups/`.
+Retenção: 7 diários + 1 por semana (domingo) das últimas 4. Recusa começar com menos de 2 GB livres; falha em
+qualquer parte não promove o diretório (`.partial`) e não apaga nada.
+
+### Configurar (ação do usuário)
+
+1. Criar a chave (uma vez) e exportar a **pública**:
+
+   ```bash
+   gpg --quick-gen-key "EVI Backup <voce@exemplo.com>" rsa4096 encrypt never
+   gpg --list-keys --keyid-format long          # anote o fingerprint
+   ```
+
+2. Guardar a chave **PRIVADA fora da máquina** (gerenciador de senhas ou pendrive) e depois removê-la do
+   host: `gpg --export-secret-keys --armor <fingerprint> > evi-backup-private.asc` (guarde o arquivo fora e
+   apague a cópia local), `gpg --delete-secret-keys <fingerprint>`. No host fica **só a pública**. Sem a
+   privada **não há como restaurar** nada.
+3. No `.env` (o script lê só estas chaves; valores nunca são impressos):
+
+   | Variável | Significado |
+   |---|---|
+   | `EVI_BACKUP_GPG_RECIPIENT` | fingerprint/e-mail da chave pública. **Vazio = backup desligado** (recusa rodar) |
+   | `EVI_BACKUP_DIR` | destino local (default `data/backups/daily`) |
+   | `EVI_BACKUP_EXTRA_DIR` | segundo destino opcional (`rsync`, mesma retenção). Disco externo precisa estar **montado e o diretório já existir**; ausente → aviso e `extra_ok=false`, o backup local não falha |
+   | `EVI_BACKUP_TIMEOUT` | segundos por estágio do pipeline/rsync (default 1800) |
+
+4. Instalar os timers de usuário (diário 03:30; verificação semanal domingo 05:30; linger do `loginctl` já ativo):
+
+   ```bash
+   cd ~/Projects/EVI
+   mkdir -p ~/.config/systemd/user && cp scripts/systemd/evi-backup*.{service,timer} ~/.config/systemd/user/
+   systemctl --user daemon-reload
+   systemctl --user enable --now evi-backup.timer evi-backup-verify.timer
+   systemctl --user list-timers 'evi-backup*'
+   ```
+
+   Desinstalar: `systemctl --user disable --now evi-backup.timer evi-backup-verify.timer`.
+
+### Rodar à mão
+
+```bash
+./scripts/evi-backup --dry-run   # imprime o plano; não executa
+./scripts/evi-backup             # backup agora
+./scripts/evi-backup --verify    # integridade do mais recente (SHA-256, destinatário, tamanhos)
+```
+
+`--verify` sem chave privada prova **integridade**, não restauração. Estado em
+`~/.local/state/evi/backup.json` (`last_ok_at`, `last_verify_ok_at`, `last_error`); `make status` mostra a idade
+do último backup.
+
+### Restaurar (precisa da chave privada)
+
+Importe a privada só para restaurar (`gpg --import evi-backup-private.asc`) e remova depois. Use o diretório do
+backup escolhido (`D=data/backups/daily/AAAAMMDD-HHMM`; `set -a; . ./.env; set +a` para `POSTGRES_USER`).
+
+1. **Pare o agent-api** durante toda a restauração: `docker compose stop agent-api`.
+2. **Globals primeiro** (papéis; o Windmill depende deles; erros de "role já existe" são esperados):
+
+   ```bash
+   gpg -d $D/globals.sql.gpg | docker compose exec -T postgres psql -U "$POSTGRES_USER" -d postgres
+   ```
+
+3. Bancos:
+
+   ```bash
+   gpg -d $D/evidb.dump.gpg   | docker compose exec -T postgres pg_restore -U "$POSTGRES_USER" -d evidb   --clean --if-exists
+   gpg -d $D/windmill.dump.gpg | docker compose exec -T postgres pg_restore -U "$POSTGRES_USER" -d windmill --clean --if-exists
+   ```
+
+4. Arquivos (tars cujo conteúdo é o diretório; extraia pelo container, que tem os volumes montados):
+
+   ```bash
+   docker compose up -d agent-api
+   gpg -d $D/contact_memory.tar.gpg | docker compose exec -T agent-api tar -C /data/contact_memory -xf -
+   gpg -d $D/workspace.tar.gpg      | docker compose exec -T agent-api tar -C /workspace -xf -
+   ```
+
+   (`contact_memory.tar` guarda o subdiretório `contact_memory/`: se aparecer um nível a mais, use `-C /data`.)
+5. `.env`: `gpg -d $D/env.gpg > .env.restored && chmod 600 .env.restored`, confira e mova para `.env`.
+6. `docker compose up -d` e `make status`.
+
+### Teste de restauração completo (mensal)
+
+```bash
+./scripts/evi-backup --verify --verify-key <arquivo-da-privada>
+```
+
+A chave informada deve estar **sem senha** nessa execução (exporte uma cópia temporária sem passphrase, use e
+**apague**). O script importa em `GNUPGHOME` temporário (tmpfs de usuário quando existe), restaura `evidb` e
+`windmill` num container descartável (`--network none`, tmpfs, 512 MB), compara contagens com o manifesto e
+confere tars e `.env`. A chave nunca é instalada.
+
+### Alerta do watchdog
+
+O `scripts/evi-watchdog` lê `backup.json` e manda **um** alerta no Telegram se o último backup tem mais de
+**36 h** ou se a última verificação falhou, e **um** "✅ backup normalizado" quando volta ao normal. Verify
+falho **persiste** mesmo com backups novos até a próxima verificação semanal passar. `backup.json` ausente =
+silêncio (backup nunca ativado). Host desligado ou `make down` = o watchdog não roda, **sem alerta**: lacuna
+aceita.
+
+### Limites declarados
+
+- Integridade sem assinatura: sem a privada, o `MANIFEST.json` em claro e o destinatário configurado são a
+  referência; trocar arquivos **e** manifesto por outros cifrados para a mesma chave não é detectável.
+- `SIGKILL` durante `--verify-key` deixa o `GNUPGHOME` temporário em `$XDG_RUNTIME_DIR` (ou `/tmp`):
+  apague `evi-verify-gpg-*` à mão. (SIGTERM/SIGHUP limpam.)
+- **Cópias antigas em texto puro** em `data/backups/` (cópias do `.env`, JSON de contatos e a tabela
+  `whatsapp_contacts_pre_identity_*` no Postgres) **não fazem parte do backup cifrado** e não são tocadas:
+  cifre (`gpg -e -r <chave>`) ou apague. A tabela `pre_identity` entra nos dumps como qualquer outra.
+
 ## Jobs do Windmill e o worker único
 
 O Windmill roda com **um único worker**. Um job agendado que dispara um endpoint do agente e

@@ -29,7 +29,7 @@
   - Files: `scripts/evi-watchdog`, `Makefile`, `tests/unit/test_watchdog.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_watchdog.py -q`
 
-- [ ] 3.2 Runbook (restaurar, guarda da chave privada, teste de restauração) e revisão leve de segurança: threat-model, findings (F13 fechado), `evi-security-scan`
+- [x] 3.2 Runbook (restaurar, guarda da chave privada, teste de restauração) e revisão leve de segurança: threat-model, findings (F13 fechado), `evi-security-scan`
   - SCN-BKP-01
   - Files: `docs/operations.md`, `docs/security/threat-model.md`, `docs/security/findings.md`, `openspec/BACKLOG.md`, `Progress.md`
   - Verify: `./scripts/evi-security-scan`, `openspec validate --specs`
