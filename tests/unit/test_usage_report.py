@@ -494,3 +494,86 @@ def test_scn_prec_09_reaction_feedback_is_reviewed_like_ruim_command():
     rev = ur.review_candidates(turns)
     assert [i["turn"]["id"] for i in rev] == [1]
     assert rev[0]["flags"] == ["ruim"]
+
+
+def _val_turns():
+    def v(*kinds, rewritten=False):
+        return [{"kind": k, "rewritten": rewritten} for k in kinds]
+
+    j = lambda a, b, c, d: {"groundedness": a, "correctness": b, "completeness": c, "clarity": d, "model": "m"}  # noqa: E731
+    return [
+        mk(1, feedback="ruim"),
+        mk(2, feedback="bom"),
+        mk(3),
+        mk(4),
+        mk(5),
+    ], [
+        v("action_without_tool"),
+        v("unsourced_date", "unsourced_number", rewritten=True),
+        [],
+        [],
+        None,
+    ], [j(5, 5, 5, 5), j(3, 5, 4, 5), None, None, None]
+
+
+def _val_data():
+    turns, vals, judges = _val_turns()
+    for t, va, ju in zip(turns, vals, judges):
+        t["validation"], t["judge"] = va, ju
+    turns.append({**mk(9, test=True), "validation": [{"kind": "unsourced_date"}], "judge": None})
+    return turns
+
+
+def _val_report(vs):
+    r = _search_report(None)
+    r["validation"] = vs
+    return r
+
+
+def test_validation_stats_aggregation():
+    st = ur.validation_stats(_val_data())
+    assert st["checked"] == 4  # NULL and test turns are not checked
+    assert st["flagged"] == 2 and st["rewritten"] == 1
+    assert st["kinds"] == {"action_without_tool": 1, "unsourced_date": 1, "unsourced_number": 1}
+    assert st["flagged_bad"] == 1 and st["flagged_good"] == 1
+    assert st["judged"] == 2 and st["judged_low"] == 1
+    assert st["judge_means"]["groundedness"] == 4 and st["judge_means"]["clarity"] == 5
+    sec = ur.render_markdown(_val_report(st)).split("## Validação das respostas")[1].split("##")[0]
+    assert "turnos checados: 4" in sec and "com flag: 2 (50%)" in sec and "reescritos: 1" in sec
+    assert "action_without_tool: 1 (25%)" in sec and "👎 1" in sec and "👍 1" in sec
+    assert "2 julgados" in sec and "1 (50%)" in sec
+    assert "não são taxa de alucinação" in sec
+
+
+def test_validation_section_order_and_no_data():
+    md = ur.render_markdown(_val_report(ur.validation_stats([mk(1), mk(2, test=True)])))
+    assert md.index("## Busca na conversa") < md.index("## Validação das respostas") < md.index("## Turnos para revisar")
+    assert "sem turnos checados no período" in md.split("## Validação das respostas")[1].split("##")[0]
+    assert ur.UNAVAILABLE in ur.render_markdown(_val_report(None)).split("## Validação das respostas")[1].split("##")[0]
+
+
+def test_validation_null_is_not_checked():
+    t = mk(1)
+    t["validation"] = None
+    assert ur.validation_stats([t])["checked"] == 0
+    t["validation"] = []
+    assert ur.validation_stats([t])["checked"] == 1
+
+
+def test_validation_output_has_no_sensitive_text():
+    turns = _val_data()
+    for t in turns:
+        t["user_text"] = "SEGREDOUSER"
+        t["reply"] = "SEGREDORESP"
+        t["validation"] = [{**x, "value": "VALOR123", "text": "SEGREDOVAL"} for x in t["validation"] or []] or t["validation"]
+    r = _val_report(ur.validation_stats(turns))
+    out = ur.render_markdown(r) + ur.render_telegram(r)
+    for s in ("SEGREDOUSER", "SEGREDORESP", "VALOR123", "SEGREDOVAL"):
+        assert s not in out
+
+
+def test_validation_telegram_line_conditional():
+    with_data = ur.render_telegram(_val_report(ur.validation_stats(_val_data())))
+    assert "Validação: 4 checados · flag 50% · reescritos 1" in with_data
+    assert len(with_data.splitlines()) <= 10
+    assert "Validação:" not in ur.render_telegram(_val_report(ur.validation_stats([mk(1)])))

@@ -213,6 +213,69 @@ def search_stats(turns: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+VALIDATION_KINDS = ("action_without_tool", "unsourced_date", "unsourced_number")
+JUDGE_DIMS = ("groundedness", "correctness", "completeness", "clarity")
+JUDGE_LOW = 4
+VALIDATION_WARNING = (
+    "taxas de unsourced_* não são taxa de alucinação: auditar antes de ligar o rewrite"
+)
+
+
+def validation_stats(turns: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Aggregates of the answer validator and the sampled judge over non-test turns.
+    `validation` NULL = did not run (not counted); [] = ran clean. Counts and means only -
+    never reply text, values or turn content."""
+    checked = flagged = rewritten = flagged_bad = flagged_good = 0
+    kinds = {k: 0 for k in VALIDATION_KINDS}
+    judged = judged_low = 0
+    sums = {d: 0.0 for d in JUDGE_DIMS}
+    counts = {d: 0 for d in JUDGE_DIMS}
+    for t in turns:
+        if t.get("is_test"):
+            continue
+        val = t.get("validation")
+        if isinstance(val, list):
+            checked += 1
+            items = [v for v in val if isinstance(v, dict)]
+            if items:
+                flagged += 1
+                if t.get("feedback") == "ruim":
+                    flagged_bad += 1
+                elif t.get("feedback") == "bom":
+                    flagged_good += 1
+            if any(v.get("rewritten") for v in items):
+                rewritten += 1
+            for kind in {v.get("kind") for v in items}:
+                if kind in kinds:
+                    kinds[kind] += 1
+        judge = t.get("judge")
+        if isinstance(judge, dict):
+            notes = [
+                judge[d] for d in JUDGE_DIMS
+                if isinstance(judge.get(d), (int, float)) and not isinstance(judge.get(d), bool)
+            ]
+            if notes:
+                judged += 1
+                if min(notes) < JUDGE_LOW:
+                    judged_low += 1
+                for d in JUDGE_DIMS:
+                    v = judge.get(d)
+                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                        sums[d] += v
+                        counts[d] += 1
+    return {
+        "checked": checked,
+        "flagged": flagged,
+        "rewritten": rewritten,
+        "kinds": kinds,
+        "flagged_bad": flagged_bad,
+        "flagged_good": flagged_good,
+        "judged": judged,
+        "judged_low": judged_low,
+        "judge_means": {d: (sums[d] / counts[d]) if counts[d] else None for d in JUDGE_DIMS},
+    }
+
+
 def probe_failure_days(probes: List[Dict[str, Any]]) -> Dict[str, int]:
     """Days with any ok=false, per check_name."""
     days: Dict[str, set] = {}
@@ -386,6 +449,39 @@ def render_markdown(r: Dict[str, Any]) -> str:
         for item in sh:
             L.append(f"- data/payload_shapes/{item['file']} ({item.get('event') or 'sem evento'})")
     L.append("")
+    L.append("## Validação das respostas")
+    vs = r.get("validation")
+    if vs is None:
+        L.append(UNAVAILABLE)
+    elif not vs["checked"] and not vs["judged"]:
+        L.append("sem turnos checados no período")
+    else:
+        n = vs["checked"]
+        if n:
+            L.append(
+                f"turnos checados: {n} · com flag: {vs['flagged']} ({vs['flagged'] * 100 / n:.0f}%) · "
+                f"reescritos: {vs['rewritten']}"
+            )
+            L.append(
+                " · ".join(
+                    f"{k}: {vs['kinds'][k]} ({vs['kinds'][k] * 100 / n:.0f}%)" for k in VALIDATION_KINDS
+                )
+            )
+            L.append(
+                f"turnos com flag e reação: 👎 {vs['flagged_bad']} · 👍 {vs['flagged_good']} "
+                f"(flag sem 👎 sugere falso positivo)"
+            )
+        else:
+            L.append("sem turnos checados no período")
+        if vs["judged"]:
+            j = vs["judged"]
+            means = " · ".join(f"{d} {_fmt(vs['judge_means'][d])}" for d in JUDGE_DIMS)
+            L.append(
+                f"juiz: {j} julgados · média {means} · nota mínima < {JUDGE_LOW}: "
+                f"{vs['judged_low']} ({vs['judged_low'] * 100 / j:.0f}%)"
+            )
+        L.append(f"Aviso: {VALIDATION_WARNING}.")
+    L.append("")
     L.append("## Turnos para revisar")
     rev = r["review"]
     if rev is None:
@@ -460,6 +556,12 @@ def render_telegram(r: Dict[str, Any]) -> str:
             f"Busca: {n} usos · hit {ss['reasons']['hit'] * 100 / n:.0f}% · "
             f"sem histórico {ss['reasons']['no_history'] * 100 / n:.0f}% · "
             f"bloqueadas {ss['reasons']['policy_blocked']} · p95 {_fmt(ss['p95_ms'], 'ms')}"
+        )
+    vs = r.get("validation")
+    if vs and vs["checked"]:
+        L.append(
+            f"Validação: {vs['checked']} checados · flag {vs['flagged'] * 100 / vs['checked']:.0f}% · "
+            f"reescritos {vs['rewritten']}"
         )
     rev = r["review"]
     if rev:
@@ -562,6 +664,7 @@ def build_report(week_start: datetime, now: datetime | None = None) -> Dict[str,
     turns = _section("turns", lambda: db.list_turns(week_start, end))
     r["kpis"] = None if turns is None else compute_kpis(turns)
     r["search"] = None if turns is None else _section("search", lambda: search_stats(turns))
+    r["validation"] = None if turns is None else _section("validation", lambda: validation_stats(turns))
     r["review"] = (
         None
         if turns is None

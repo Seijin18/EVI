@@ -56,7 +56,16 @@ def _bool_label(key: str) -> Callable[[dict], str | None]:
     return label
 
 
+def _answer_text(c: dict) -> str:
+    tools = "\n".join(f"- {t.get('name')} ({'ok' if t.get('ok') else 'falhou'}): {t.get('excerpt')}"
+                      for t in c.get("tool_summary") or []) or "(nenhuma)"
+    return f"Pergunta: {c['user_message']}\nFerramentas:\n{tools}\nResposta: {c['reply']}"
+
+
 SUITES: dict[str, Suite] = {
+    "answer": Suite(REPO_ROOT / "tests/eval/answer_cases.yaml", _answer_text,
+                    lambda c: {"good": "sim", "bad": "nao"}.get(c.get("label")),
+                    "a resposta está correta e fundamentada nas ferramentas?"),
     "debt": Suite(REPO_ROOT / "tests/eval/debt_cases.yaml", _dialogue, _bool_label("needs_reply"),
                   "a última mensagem do contato espera resposta?"),
     "task": Suite(REPO_ROOT / "tests/eval/task_cases.yaml", _dialogue, _bool_label("keep"),

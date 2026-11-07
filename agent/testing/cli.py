@@ -1369,7 +1369,7 @@ def run_smoke(full: bool, live_windmill: bool, verbose: bool) -> int:
 
 
 def run_llm_eval(extra: list[str], cwd: str) -> bool:
-    """``llm-eval promise|debt|task|contact-knowledge|contact-name-hint [flags] [--no-cache]`` — real-LLM
+    """``llm-eval promise|debt|task|answer|contact-knowledge|contact-name-hint [flags] [--no-cache]`` — real-LLM
     benchmarks (needs provider keys); ``llm-eval label-sheet|kappa <suite>`` are offline (blind labels, κ). Answers are cached in ``data/eval/cache.jsonl`` (SCN-SIM-12)."""
     from testing.llm_eval import cache
 
@@ -1398,6 +1398,10 @@ def _run_llm_eval(extra: list[str], cwd: str) -> bool:
         from testing.llm_eval import task
 
         return task.main(extra, cwd) == 0
+    if extra and extra[0] == "answer":
+        from testing.llm_eval import answer
+
+        return answer.main(extra, cwd) == 0
     from testing.llm_eval import promise
 
     return promise.main(extra, cwd) == 0

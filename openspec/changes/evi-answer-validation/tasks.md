@@ -34,12 +34,12 @@
   - Files: `agent/services/answer_judge.py`, `agent/services/llm_structured.py`, `agent/main.py`, `agent/db.py`, `tests/unit/test_answer_judge.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_answer_judge.py tests/unit/test_llm_structured.py -q`
 
-- [ ] 3.2 `llm-eval answer`: respostas boas vs. com dado inventado / ação não feita (≥ 24 casos); o juiz precisa separá-las
+- [x] 3.2 `llm-eval answer`: respostas boas vs. com dado inventado / ação não feita (≥ 24 casos); o juiz precisa separá-las
   - SCN-VAL-07
   - Files: `agent/testing/llm_eval/answer.py`, `agent/testing/cli.py`, `tests/eval/answer_cases.yaml`, `tests/unit/test_llm_eval.py`
   - Verify: `./scripts/evi-test llm-eval answer --model <M1,M2>`
 
-- [ ] 3.3 Relatório semanal: taxa de `unsupported_claim` por tipo, notas do juiz (média e % < 4), reações 👍/👎; `docs/operations.md`
+- [x] 3.3 Relatório semanal: taxa de `unsupported_claim` por tipo, notas do juiz (média e % < 4), reações 👍/👎; `docs/operations.md`
   - SCN-VAL-08
   - Files: `agent/services/usage_report.py`, `agent/db.py`, `tests/unit/test_usage_report.py`, `docs/operations.md`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_usage_report.py -q`

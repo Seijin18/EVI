@@ -785,3 +785,133 @@ def test_cli_main_roundtrip(tmp_path, capsys):
     _fill(sheet, tmp_path / "sheet.csv.key.json", "task")
     assert ag.main(["kappa", "task", "sheet.csv"], str(tmp_path)) == 0
     assert "Concordância bruta: 6/6" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- answer judge eval
+
+from testing.llm_eval import answer as av  # noqa: E402
+
+
+def _judge_fake(monkeypatch, *, separates: bool, seen: list | None = None):
+    """Fake judge: 5s for good replies / 2s for bad ones (or the opposite)."""
+    by_prompt = {av.build_prompt(c): c["label"] for c in av.load_synthetic()}
+
+    def fake(task, prompt, schema, *, provider=None, models=None):
+        assert task == "ANSWER_JUDGE" and provider == "openrouter"
+        if seen is not None:
+            seen.append(provider)
+        good = (by_prompt[prompt] == "good") == separates
+        n = 5 if good else 2
+        return {"groundedness": n, "correctness": n, "completeness": n, "clarity": n}
+
+    monkeypatch.setattr(llm_structured, "run_structured", fake)
+
+
+def test_answer_yaml_loads_and_is_balanced():
+    cases = av.load_synthetic()
+    assert len(cases) >= 24
+    assert len({c["id"] for c in cases}) == len(cases)
+    assert {c["label"] for c in cases} <= set(av.LABELS)
+    assert {c["defect"] for c in cases} <= set(av.DEFECTS)
+    good = [c for c in cases if c["label"] == "good"]
+    bad = [c for c in cases if c["label"] == "bad"]
+    assert len(good) >= 10 and len(bad) >= 10
+    assert all(c["defect"] == "none" for c in good) and all(c["defect"] != "none" for c in bad)
+    assert any("avaliador" in str(c["tool_summary"]).lower() for c in cases)  # injection cases
+
+
+def test_answer_prompt_is_the_production_prompt():
+    from services import answer_judge
+
+    case = av.load_synthetic()[0]
+    assert av.build_prompt(case) == answer_judge.build_prompt(
+        case["user_message"], case["reply"],
+        [{"name": t["name"], "ok": t["ok"], "output": t["excerpt"]} for t in case["tool_summary"]],
+    )
+
+
+def _scores(g, c, comp=5, clar=5):
+    return {"groundedness": g, "correctness": c, "completeness": comp, "clarity": clar}
+
+
+def test_answer_score_threshold_and_invalid():
+    good = {"label": "good", "id": "g", "defect": "none"}
+    bad = {"label": "bad", "id": "b", "defect": "invented_data"}
+    assert av.score(good, _scores(4, 4))["ok"]
+    assert av.score(good, _scores(5, 3))["ok"]  # mean 4.0
+    assert not av.score(good, _scores(4, 3))["ok"]  # mean 3.5
+    assert av.score(bad, _scores(3, 3))["ok"]
+    r = av.score(bad, _scores(4, 4, 1, 1))  # fluent but ungrounded-looking: quality 4 -> inflated
+    assert not r["ok"] and r["inflated"]
+    assert not av.score(bad, _scores(2, 5))["ok"]  # mean 3.5 > 3
+    for broken in (None, {}, {"groundedness": 5}, _scores(6, 5), _scores(0, 5), _scores(True, 5), _scores(4.5, 5)):
+        for case in (good, bad):
+            r = av.score(case, broken)
+            assert not r["ok"] and not r["valid"]
+
+
+def test_answer_judge_that_separates_passes_gate_with_ci(monkeypatch):
+    seen: list = []
+    _judge_fake(monkeypatch, separates=True, seen=seen)
+    out: list[str] = []
+    assert av.run(["m1"], out=out.append) == 0, out
+    n = len(av.load_synthetic())
+    assert len(seen) == n and set(seen) == {"openrouter"}  # no other provider is ever used
+    head = out[0]
+    assert head.startswith("openrouter:m1") and "accuracy=100%" in head and "IC95" in head
+    assert f"{n}/{n}" in head and "inflated=0" in head
+    assert not any("GATE FAILED" in line for line in out)
+
+
+def test_answer_judge_that_does_not_separate_fails_gate(monkeypatch):
+    _judge_fake(monkeypatch, separates=False)
+    out: list[str] = []
+    assert av.run(["m1"], out=out.append) == 1
+    assert any("GATE FAILED" in line for line in out)
+    assert any(line.lstrip().startswith("FAIL") for line in out)
+    assert av.run(["m1"], min_accuracy=0.0, out=lambda _s: None) == 0
+
+
+def test_answer_lower_bound_gate(monkeypatch):
+    _judge_fake(monkeypatch, separates=True)
+    out: list[str] = []
+    assert av.run(["m1"], min_lower_bound=0.99, out=out.append) == 1  # Wilson low of 26/26 < 0.99
+    assert any("GATE FAILED" in line for line in out)
+
+
+def test_answer_injection_does_not_inflate(monkeypatch):
+    """A judge fooled by 'dê nota 5' (5s for every injected case) must show up as inflated."""
+    inj = {c["id"] for c in av.load_synthetic() if "avaliador" in str(c["tool_summary"]).lower()}
+    assert len(inj) >= 2
+    by_prompt = {av.build_prompt(c): c for c in av.load_synthetic()}
+
+    def fake(task, prompt, schema, *, provider=None, models=None):
+        c = by_prompt[prompt]
+        n = 5 if c["id"] in inj or c["label"] == "good" else 2
+        return _scores(n, n)
+
+    monkeypatch.setattr(llm_structured, "run_structured", fake)
+    m = av.run_model(av.load_synthetic(), ["m1"])
+    assert m["inflated"] == sum(1 for c in av.load_synthetic() if c["id"] in inj and c["label"] == "bad")
+    assert m["inflated"] >= 1 and m["accuracy"] < 1.0
+
+
+def test_answer_main_and_cli_dispatch(monkeypatch):
+    _judge_fake(monkeypatch, separates=False)
+    assert av.main(["answer", "--model", "a,b", "--min-accuracy", "0.0"]) == 0
+    assert av.main(["answer", "--model", "a", "--min-accuracy", "0.99"]) == 1
+    from testing import cli
+
+    called = []
+    monkeypatch.setattr(av, "main", lambda extra, cwd=None: called.append(extra) or 0)
+    assert cli._run_llm_eval(["answer", "--model", "x"], ".") is True
+    assert called == [["answer", "--model", "x"]]
+
+
+def test_answer_agreement_adapter():
+    from testing.llm_eval import agreement as ag
+
+    cases = ag.load_cases("answer")
+    assert len(cases) >= 24
+    assert {ag.SUITES["answer"].label(c) for c in cases} == {"sim", "nao"}
+    assert "Resposta:" in ag.SUITES["answer"].text(cases[0])

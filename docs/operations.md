@@ -45,6 +45,16 @@ Pergunta como "tem algo sobre o Marcelo na conversa com a Lígia?" usa a ferrame
 - **Sem histórico local**: a resposta oferece buscar na Evolution ("aprenda sobre <nome>"), mas nunca faz isso sozinha.
 - **Medição**: o relatório semanal ganha a seção "Busca na conversa" (usos, % `hit`/`no_history`/`policy_blocked`, p95).
 
+## Validação das respostas
+
+Depois de cada resposta, o validador confere afirmações contra as tools do turno (`action_without_tool`, `unsourced_date`, `unsourced_number`).
+
+- **Modo** (`EVI_ANSWER_VALIDATION`): `shadow` é o padrão (só registra em `turn_log.validation`, não muda a resposta). O `rewrite` fica desligado: só ligar depois de ≥ 14 dias em shadow com falso positivo ≤ 5 %, medido por auditoria manual de até 40 turnos sinalizados.
+- **Juiz amostral** (`EVI_ANSWER_JUDGE_RATE`, padrão 0,1): nota 1–5 em fundamentação, correção, completude e clareza, via OpenRouter com `zdr`; roda só abaixo de 50 % do teto diário de LLM. As notas servem só para métricas, nada decide com elas.
+- **Relatório semanal**, seção "Validação das respostas": turnos checados, % com flag e por tipo, reescritos, notas do juiz (média e % de turnos com nota mínima < 4) e reações 👍/👎 nos turnos sinalizados (flag sem 👎 sugere falso positivo). Só agregados. Para auditar, abra os turnos sinalizados em "Turnos para revisar".
+- **Planilha cega**: `llm-eval label-sheet` e `llm-eval kappa` medem a concordância entre rótulos humanos e o juiz (ver [`docs/testing.md`](testing.md)).
+- **Limites**: falsos positivos esperados (voz passiva descritiva, recordar um turno anterior, frações); as taxas de `unsourced_*` não são taxa de alucinação; nota do juiz não é verdade.
+
 ## Identidade dos contatos (`scripts/evi-contacts`)
 
 `whatsapp_contacts` guarda, por JID, o tipo (`kind`: pessoa, grupo, `@lid`, outro), o telefone validado
