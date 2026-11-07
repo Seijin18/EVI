@@ -12,12 +12,12 @@
 
 ## 2. Verificação
 
-- [ ] 2.1 `--verify`: integridade sem chave (SHA-256 do manifesto, `gpg --list-packets` para o destinatário, tamanhos); com `--verify-key <arquivo>` (chave informada na hora), descriptografa, restaura em container descartável (`--network none`, tmpfs, 512 MB) e compara contagens com o manifesto
+- [x] 2.1 `--verify`: integridade sem chave (SHA-256 do manifesto, `gpg --list-packets` para o destinatário, tamanhos); com `--verify-key <arquivo>` (chave informada na hora), descriptografa, restaura em container descartável (`--network none`, tmpfs, 512 MB) e compara contagens com o manifesto
   - SCN-BKP-03, SCN-BKP-04
   - Files: `scripts/evi-backup`, `tests/unit/test_backup.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_backup.py -q` e `./scripts/evi-backup --verify` num backup real
 
-- [ ] 2.2 Timers de usuário: backup diário 03:30 e verify semanal (domingo 04:30); instalação documentada
+- [x] 2.2 Timers de usuário: backup diário 03:30 e verify semanal (domingo 05:30, depois do backup das 03:30 com folga para o timeout de 1 h); instalação documentada
   - SCN-BKP-01
   - Files: `scripts/systemd/evi-backup.service`, `scripts/systemd/evi-backup.timer`, `scripts/systemd/evi-backup-verify.service`, `scripts/systemd/evi-backup-verify.timer`
   - Verify: `systemd-analyze --user verify scripts/systemd/evi-backup.timer scripts/systemd/evi-backup-verify.timer`

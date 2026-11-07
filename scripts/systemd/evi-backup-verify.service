@@ -1,0 +1,12 @@
+[Unit]
+Description=EVI verificação semanal de integridade do backup
+
+[Service]
+Type=oneshot
+# Assume que o repo está em ~/Projects/EVI. Senão, edite estes caminhos (ou use
+# `systemctl --user edit evi-backup-verify.service`). O script lê o .env sozinho.
+WorkingDirectory=%h/Projects/EVI
+ExecStart=%h/Projects/EVI/scripts/evi-backup --verify
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=1h

@@ -265,9 +265,11 @@ def test_dry_run_writes_nothing(tmp_path, capsys):
     assert not io.runner.pipelines and not io.runner.outputs and not io.runner.runs
 
 
-def test_verify_flag_is_explicitly_unimplemented(tmp_path, capsys):
-    assert eb.main(["--verify"], io=mkio(tmp_path), environ={}) != 0
-    assert "nao implementado" in capsys.readouterr().err
+def test_main_verify_dispatches_to_verify_with_isolated_state(tmp_path, capsys):
+    env = {"XDG_STATE_HOME": str(tmp_path / "st"), "EVI_BACKUP_DIR": str(tmp_path / "none")}
+    assert eb.main(["--verify"], io=mkio(tmp_path), environ=env) != 0
+    assert "nenhum backup" in capsys.readouterr().err
+    assert json.loads((tmp_path / "st" / "evi" / "backup.json").read_text())["verify_ok"] is False
 
 
 def test_env_loader_reads_only_allowed_keys_and_never_prints(tmp_path, capsys):
@@ -482,3 +484,485 @@ def test_end_to_end_failing_first_stage_rejected_with_real_pipeline(tmp_path, mo
         assert json.loads(cfg["state_file"].read_text())["last_ok"] is None
     finally:
         subprocess.run(["gpgconf", "--homedir", str(home), "--kill", "all"], capture_output=True)
+
+
+# ------------------------------------------------------------------ SCN-BKP-03/04 (--verify)
+# GPG real com GNUPGHOME efemero; docker simulado (o estagio docker de um pipeline vira `wc -c`,
+# entao a descriptografia real acontece e so o Postgres e falso).
+
+import signal  # noqa: E402
+import tarfile  # noqa: E402
+
+HAVE_GPG = shutil.which("gpg") is not None and shutil.which("gpgconf") is not None
+needs_gpg = pytest.mark.skipif(not HAVE_GPG, reason="gpg ausente")
+ENV_SECRET = b"SECRET_TOKEN=do-not-leak-123\n"
+COUNTS = {"messages": 10, "Message": 5, "reminders": 3}
+
+
+def _gpg(home, *args, inp=None):
+    return subprocess.run(["gpg", "--homedir", str(home), "--batch", "--yes", *args], input=inp,
+                          capture_output=True, check=True).stdout
+
+
+@pytest.fixture(scope="module")
+def keys(tmp_path_factory):
+    home = tmp_path_factory.mktemp("gnupg")
+    os.chmod(home, 0o700)
+    pub = tmp_path_factory.mktemp("gnupg-pub")  # producao: so a chave publica na maquina
+    os.chmod(pub, 0o700)
+    out = {"home": home, "pub": pub}
+    for tag, pw in (("a", ""), ("b", ""), ("p", "pw")):
+        uid = f"{tag}@evi.test"
+        loop = ("--pinentry-mode", "loopback")
+        _gpg(home, *loop, "--passphrase", pw, "--quick-gen-key", uid, "default", "default", "never")
+        sec = home / f"{tag}.sec.asc"
+        sec.write_bytes(_gpg(home, *loop, "--passphrase", pw, "--armor", "--export-secret-keys", uid))
+        _gpg(pub, "--import", inp=_gpg(home, "--export", uid))
+        out[tag] = {"uid": uid, "sec": sec}
+    yield out
+    for h in (home, pub):
+        subprocess.run(["gpgconf", "--homedir", str(h), "--kill", "all"], capture_output=True)
+
+
+def _tar_bytes(tmp_path, files):
+    p = tmp_path / "t.tar"
+    with tarfile.open(p, "w") as t:
+        for name, data in files.items():
+            f = tmp_path / "src.bin"
+            f.write_bytes(data)
+            t.add(f, arcname=name)
+    return p.read_bytes()
+
+
+def make_backup(tmp_path, keys, to="a", name="20261107-033000", counts=None, tar_entries=2):
+    home, uid = keys["home"], keys[to]["uid"]
+    d = tmp_path / "daily" / name
+    d.mkdir(parents=True)
+    plain = {"evidb.dump.gpg": b"PGDMP-evidb" + os.urandom(64), "windmill.dump.gpg": b"PGDMP-wm" + os.urandom(64),
+             "globals.sql.gpg": b"CREATE ROLE x;\n", "env.gpg": ENV_SECRET,
+             "contact_memory.tar.gpg": _tar_bytes(tmp_path, {"contact_memory/a": b"1", "contact_memory/b": b"2"}),
+             "workspace.tar.gpg": _tar_bytes(tmp_path, {"x": b"1", "y": b"2"})}
+    files = []
+    for n, data in plain.items():
+        _gpg(home, "--trust-model", "always", "--encrypt", "--recipient", uid, "-o", str(d / n), inp=data)
+        f = {"name": n, "bytes": (d / n).stat().st_size, "sha256": eb.sha256_file(d / n)}
+        if n.endswith(".tar.gpg"):
+            f["tar_entries"] = tar_entries
+        files.append(f)
+    c = COUNTS if counts is None else counts
+    man = {"format_version": 1, "recipient": uid, "databases": ["evidb", "windmill"], "files": files,
+           "counts_before": c, "counts_after": {k: (v + 2 if v is not None else None) for k, v in c.items()},
+           "counts_semantics": eb.COUNTS_SEMANTICS}
+    (d / "MANIFEST.json").write_text(json.dumps(man))
+    return d
+
+
+class SimRunner(eb.Runner):
+    """gpg/tar/wc reais; docker simulado e registrado."""
+
+    def __init__(self, counts=None, fail_restore=None, signal_on=None, extra_err=""):
+        self.signal_on, self.extra_err = signal_on, extra_err
+        self.calls, self.docker, self.homes, self.sunk = [], [], [], {}
+        self.counts = dict(COUNTS) if counts is None else counts
+        self.fail_restore = fail_restore
+        self.removed = []
+
+    def _note(self, cmd):
+        self.calls.append(cmd)
+        if "--homedir" in cmd:
+            self.homes.append(cmd[cmd.index("--homedir") + 1])
+
+    def stream(self, cmds, stdin_file=None, timeout=60):
+        for c in cmds:
+            self._note(c)
+        if self.signal_on and any(self.signal_on in " ".join(c) for c in cmds):
+            os.kill(os.getpid(), signal.SIGTERM)
+        real = [["wc", "-c"] if c[0] == "docker" else c for c in cmds]
+        for c in cmds:
+            if c[0] == "docker":
+                self.docker.append(c)
+        rcs, lines, nbytes, err = super().stream(real, stdin_file, timeout)
+        if self.fail_restore and any(self.fail_restore in " ".join(c) for c in cmds if c[0] == "docker"):
+            rcs[-1] = 1
+            err += self.extra_err
+        return rcs, lines, nbytes, err
+
+    def output(self, cmd, timeout=60):
+        self._note(cmd)
+        if cmd[0] == "docker":
+            self.docker.append(cmd)
+            if cmd[1] == "run":
+                return 0, "cid\n"
+            if "psql" in cmd:
+                tbl = cmd[-1].split('"')[1]
+                v = self.counts.get(tbl)
+                return (0, f"{v}\n") if v is not None else (1, "")
+        return super().output(cmd, timeout)
+
+    def run(self, cmd, timeout=60):
+        self._note(cmd)
+        if cmd[0] == "docker":
+            self.docker.append(cmd)
+            if cmd[1] == "rm":
+                self.removed.append(cmd[-1])
+            return 0
+        return super().run(cmd, timeout)
+
+
+@pytest.fixture
+def genv(keys, monkeypatch, tmp_path):
+    monkeypatch.setenv("GNUPGHOME", str(keys["pub"]))  # SO publicas: sem chave privada, como em producao
+    run = tmp_path / "xdg-run"
+    run.mkdir(mode=0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(run))
+
+
+def vcfg(tmp_path, recipient):
+    return {**mkcfg(tmp_path, recipient=recipient), "timeout": 60}
+
+
+def vstate(cfg):
+    return json.loads(cfg["state_file"].read_text())
+
+
+@needs_gpg
+def test_verify_integrity_passes_without_key_and_never_decrypts_or_uses_docker(tmp_path, keys, genv, capsys):
+    make_backup(tmp_path, keys)
+    r = SimRunner()
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, r)) == 0
+    st = vstate(cfg)
+    assert st["verify_ok"] is True and st["verify_mode"] == "integrity" and st["verify_at"]
+    assert st["last_verify_error"] is None
+    assert "integrity only" in capsys.readouterr().out
+    assert r.docker == []
+    flat = [a for c in r.calls for a in c]
+    assert not {"--decrypt", "-d", "--import"} & set(flat)
+    assert "--list-only" in flat and "--pinentry-mode" in flat
+    assert not any("pg_restore" in a for a in flat)
+
+
+@needs_gpg
+def test_verify_does_not_erase_backup_state(tmp_path, keys, genv):
+    make_backup(tmp_path, keys)
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    eb.write_state(cfg["state_file"], {"last_ok": "2026-11-07T03:30:00", "last_size": 7})
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner())) == 0
+    st = vstate(cfg)
+    assert st["last_ok"] == "2026-11-07T03:30:00" and st["last_size"] == 7 and mode(cfg["state_file"]) == 0o600
+
+
+@needs_gpg
+def test_verify_picks_latest_valid_and_ignores_partial(tmp_path, keys, genv):
+    make_backup(tmp_path, keys, name="20261106-033000")
+    new = make_backup(tmp_path, keys, name="20261107-033000")
+    (tmp_path / "daily" / "20261108-033000.partial").mkdir()
+    (new / "evidb.dump.gpg").write_bytes(b"corrompido")  # o mais recente valido esta quebrado
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner())) == 1
+    assert "20261107" not in vstate(cfg)["last_verify_error"] or "evidb.dump.gpg" in vstate(cfg)["last_verify_error"]
+
+
+@needs_gpg
+def test_scn_bkp_04_truncated_file_fails_sha256_and_records_error(tmp_path, keys, genv, capsys):
+    d = make_backup(tmp_path, keys)
+    raw = (d / "evidb.dump.gpg").read_bytes()
+    (d / "evidb.dump.gpg").write_bytes(raw[: len(raw) // 2])
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner())) != 0
+    st = vstate(cfg)
+    assert st["verify_ok"] is False and "SHA-256" in st["last_verify_error"] and "evidb.dump.gpg" in st["last_verify_error"]
+    assert "SHA-256" in capsys.readouterr().err
+
+
+@needs_gpg
+def test_verify_missing_file_fails(tmp_path, keys, genv):
+    d = make_backup(tmp_path, keys)
+    (d / "windmill.dump.gpg").unlink()
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner())) != 0
+    assert "ausente" in vstate(cfg)["last_verify_error"] and vstate(cfg)["verify_ok"] is False
+
+
+@needs_gpg
+def test_verify_plaintext_file_in_dir_fails(tmp_path, keys, genv):
+    d = make_backup(tmp_path, keys)
+    (d / "dump.sql").write_bytes(PLAIN_MARKER)
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner())) != 0
+    assert "dump.sql" in vstate(cfg)["last_verify_error"]
+
+
+@needs_gpg
+def test_verify_wrong_recipient_fails(tmp_path, keys, genv):
+    make_backup(tmp_path, keys, to="a")
+    cfg = vcfg(tmp_path, keys["b"]["uid"])  # esperado: b; arquivos cifrados para a
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner())) != 0
+    assert "destinatario" in vstate(cfg)["last_verify_error"]
+
+
+@needs_gpg
+def test_verify_non_gpg_content_with_matching_sha_fails(tmp_path, keys, genv):
+    d = make_backup(tmp_path, keys)
+    (d / "env.gpg").write_bytes(ENV_SECRET)  # texto puro com extensao .gpg
+    man = json.loads((d / "MANIFEST.json").read_text())
+    for f in man["files"]:
+        if f["name"] == "env.gpg":
+            f["bytes"], f["sha256"] = len(ENV_SECRET), eb.sha256_file(d / "env.gpg")
+    (d / "MANIFEST.json").write_text(json.dumps(man))
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner())) != 0
+    assert "env.gpg" in vstate(cfg)["last_verify_error"]
+
+
+@needs_gpg
+def test_scn_bkp_03_restore_with_key_counts_within_range_passes(tmp_path, keys, genv, capsys):
+    make_backup(tmp_path, keys)
+    r = SimRunner(counts={"messages": 11, "Message": 5, "reminders": 5})  # dentro de [before, after]
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, r), str(keys["a"]["sec"])) == 0
+    st = vstate(cfg)
+    assert st["verify_ok"] is True and st["verify_mode"] == "restore"
+    run = next(c for c in r.docker if c[1] == "run")
+    for flag in ("--rm", "-d", "--tmpfs", "--memory", "512m", "postgres:15-alpine"):
+        assert flag in run
+    assert run[run.index("--network") + 1] == "none"
+    restored = [c for c in r.docker if "pg_restore" in c]
+    assert {c[c.index("-d") + 1] for c in restored} == {"evidb", "windmill"}
+    assert any("psql" in c and "-i" in c for c in r.docker)  # globals antes
+    assert [c for c in r.docker if c[1] == "rm"][0][-1] == run[run.index("--name") + 1]
+    assert ENV_SECRET.decode().strip() not in capsys.readouterr().out
+
+
+@needs_gpg
+@pytest.mark.parametrize("counts", [{"messages": 9, "Message": 5, "reminders": 3},
+                                    {"messages": 10, "Message": 5, "reminders": 6}])
+def test_scn_bkp_03_counts_outside_range_fail(tmp_path, keys, genv, counts):
+    make_backup(tmp_path, keys)
+    r = SimRunner(counts=counts)
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, r), str(keys["a"]["sec"])) != 0
+    st = vstate(cfg)
+    assert st["verify_ok"] is False and "fora de" in st["last_verify_error"]
+    assert r.removed  # container removido mesmo em falha
+
+
+@needs_gpg
+def test_restore_null_manifest_count_is_ignored_with_warning(tmp_path, keys, genv, capsys):
+    make_backup(tmp_path, keys, counts={"messages": 10, "turn_log": None})
+    r = SimRunner(counts={"messages": 10})
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, r), str(keys["a"]["sec"])) == 0
+    assert "turn_log" in capsys.readouterr().err
+
+
+@needs_gpg
+def test_restore_tar_entries_mismatch_fails(tmp_path, keys, genv):
+    make_backup(tmp_path, keys, tar_entries=3)  # tar real tem 2 entradas
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner()), str(keys["a"]["sec"])) != 0
+    assert "entradas" in vstate(cfg)["last_verify_error"]
+
+
+@needs_gpg
+def test_restore_decryption_only_works_with_the_right_key(tmp_path, keys, genv):
+    make_backup(tmp_path, keys, to="a")
+    r = SimRunner()
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, r), str(keys["b"]["sec"])) != 0  # chave errada
+    assert vstate(cfg)["verify_ok"] is False and "decifrar" in vstate(cfg)["last_verify_error"]
+    assert r.removed
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner()), str(keys["a"]["sec"])) == 0
+
+
+@needs_gpg
+def test_restore_failure_in_pg_restore_fails_and_cleans_up(tmp_path, keys, genv):
+    make_backup(tmp_path, keys)
+    r = SimRunner(fail_restore="pg_restore")
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, r), str(keys["a"]["sec"])) != 0
+    assert r.removed and vstate(cfg)["verify_mode"] == "restore"
+
+
+@needs_gpg
+def test_verify_key_is_never_persisted_temp_gnupghome_removed(tmp_path, keys, genv):
+    make_backup(tmp_path, keys)
+    for fail in (None, "pg_restore"):
+        r = SimRunner(fail_restore=fail)
+        eb.run_verify(vcfg(tmp_path, keys["a"]["uid"]), mkio(tmp_path, r), str(keys["a"]["sec"]))
+        homes = {h for h in r.homes}
+        assert homes and all(not Path(h).exists() for h in homes)
+        assert str(keys["home"]) not in homes and str(keys["pub"]) not in homes
+        assert all(Path(h).parent == Path(os.environ["XDG_RUNTIME_DIR"]) for h in homes)
+        assert ["gpgconf", "--homedir", next(iter(homes)), "--kill", "all"] in r.calls
+    # a chave privada nao foi instalada no chaveiro "da maquina" (so-publico)
+    listing = subprocess.run(["gpg", "--homedir", str(keys["pub"]), "--list-secret-keys", "--with-colons"],
+                             capture_output=True, text=True).stdout
+    assert "sec:" not in listing
+
+
+@needs_gpg
+def test_verify_key_file_missing_fails_without_touching_docker(tmp_path, keys, genv):
+    make_backup(tmp_path, keys)
+    r = SimRunner()
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, r), str(tmp_path / "nao-existe.asc")) != 0
+    assert r.docker == [] and vstate(cfg)["verify_ok"] is False
+
+
+def test_verify_no_backup_fails_and_records(tmp_path):
+    cfg = vcfg(tmp_path, "ABCD1234")
+    assert eb.run_verify(cfg, mkio(tmp_path, FakeRunner())) != 0
+    assert vstate(cfg)["verify_ok"] is False and "nenhum backup" in vstate(cfg)["last_verify_error"]
+
+
+def test_verify_lock_busy_exits_4_without_state(tmp_path):
+    cfg = vcfg(tmp_path, "ABCD1234")
+    fd = eb.acquire_lock(cfg["state_file"])
+    try:
+        assert eb.run_verify(cfg, mkio(tmp_path, FakeRunner())) == 4
+    finally:
+        os.close(fd)
+    assert not cfg["state_file"].exists()
+
+
+def test_parser_verify_key_requires_verify(capsys):
+    with pytest.raises(SystemExit) as e:
+        eb.main(["--verify-key", "k.asc"])
+    assert e.value.code == 2
+    a = eb.build_parser().parse_args(["--verify", "--verify-key", "k.asc"])
+    assert a.verify and a.verify_key == "k.asc"
+
+
+def patch_manifest(d, fn):
+    p = d / "MANIFEST.json"
+    man = json.loads(p.read_text())
+    fn(man)
+    p.write_text(json.dumps(man))
+
+
+@needs_gpg
+def test_integrity_with_public_only_keyring_passes_and_rejects_other_key(tmp_path, keys, genv):
+    d = make_backup(tmp_path, keys, to="a")
+    man = json.loads((d / "MANIFEST.json").read_text())
+    io = mkio(tmp_path, SimRunner())
+    eb.check_integrity(io, vcfg(tmp_path, keys["a"]["uid"]), d, man)  # sem chave privada: passa
+    with pytest.raises(eb.BackupError, match="destinatario"):
+        eb.check_integrity(io, vcfg(tmp_path, keys["b"]["uid"]), d, man)
+
+
+@needs_gpg
+@pytest.mark.parametrize("got,ok", [(9, True), (10, True), (11, False)])
+def test_counts_accept_deleted_rows_min_max(tmp_path, keys, genv, got, ok):
+    d = make_backup(tmp_path, keys, counts={"messages": 10})
+    patch_manifest(d, lambda m: m.update(counts_after={"messages": 9}))
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    rc = eb.run_verify(cfg, mkio(tmp_path, SimRunner(counts={"messages": got})), str(keys["a"]["sec"]))
+    assert (rc == 0) is ok
+
+
+def test_counts_semantics_documents_min_max():
+    assert "min..max" in eb.COUNTS_SEMANTICS and "deleted" in eb.COUNTS_SEMANTICS
+
+
+@needs_gpg
+@pytest.mark.parametrize("counts", [{}, {"messages": None, "Message": None}])
+def test_restore_without_any_compared_table_fails(tmp_path, keys, genv, capsys, counts):
+    make_backup(tmp_path, keys, counts=counts)
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner()), str(keys["a"]["sec"])) != 0
+    st = vstate(cfg)
+    assert st["verify_ok"] is False and "nenhuma tabela" in st["last_verify_error"]
+    assert "restauracao provada" not in capsys.readouterr().out
+
+
+@needs_gpg
+def test_sigterm_during_restore_cleans_up_and_restores_handlers(tmp_path, keys, genv):
+    make_backup(tmp_path, keys)
+    before = {s_: signal.getsignal(s_) for s_ in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+    r = SimRunner(signal_on="pg_restore")
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, r), str(keys["a"]["sec"])) != 0
+    assert r.removed and r.homes and all(not Path(h).exists() for h in r.homes)
+    assert ["gpgconf", "--homedir", r.homes[0], "--kill", "all"] in r.calls
+    assert vstate(cfg)["verify_ok"] is False and "interrompido" in vstate(cfg)["last_verify_error"]
+    assert {s_: signal.getsignal(s_) for s_ in before} == before
+
+
+@needs_gpg
+def test_passphrase_protected_key_gives_clear_message(tmp_path, keys, genv):
+    make_backup(tmp_path, keys, to="p")
+    cfg = vcfg(tmp_path, keys["p"]["uid"])
+    r = SimRunner()
+    assert eb.run_verify(cfg, mkio(tmp_path, r), str(keys["p"]["sec"])) != 0
+    err = vstate(cfg)["last_verify_error"]
+    assert "tem senha" in err and "exporte uma copia sem senha" in err
+    assert r.removed
+
+
+@needs_gpg
+def test_integrity_requires_configured_recipient_and_ignores_manifest_recipient(tmp_path, keys, genv):
+    make_backup(tmp_path, keys)  # manifesto declara a@evi.test
+    cfg = vcfg(tmp_path, "")
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner())) != 0
+    assert "EVI_BACKUP_GPG_RECIPIENT" in vstate(cfg)["last_verify_error"]
+
+
+@needs_gpg
+@pytest.mark.parametrize("recipient", ["@evi.test", "ninguem@evi.test"])
+def test_recipient_must_match_exactly_one_public_key(tmp_path, keys, genv, recipient):
+    make_backup(tmp_path, keys)
+    cfg = vcfg(tmp_path, recipient)
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner())) != 0
+    assert "exatamente uma" in vstate(cfg)["last_verify_error"]
+
+
+@needs_gpg
+@pytest.mark.parametrize("bad", ["../evil.gpg", "/etc/passwd", "sub/x.gpg", ".."])
+def test_manifest_with_path_in_file_name_is_refused(tmp_path, keys, genv, bad):
+    d = make_backup(tmp_path, keys)
+    patch_manifest(d, lambda m: m["files"].append({"name": bad, "bytes": 1, "sha256": "0"}))
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner())) != 0
+    assert "suspeito" in vstate(cfg)["last_verify_error"]
+
+
+@needs_gpg
+def test_manifest_with_sql_in_table_name_is_refused_before_any_docker(tmp_path, keys, genv):
+    d = make_backup(tmp_path, keys)
+    patch_manifest(d, lambda m: m["counts_before"].update({'x"; drop table y; --': 1}))
+    r = SimRunner()
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, r), str(keys["a"]["sec"])) != 0
+    assert "suspeito" in vstate(cfg)["last_verify_error"] and r.docker == []
+
+
+@needs_gpg
+def test_verify_dir_recorded_in_state(tmp_path, keys, genv):
+    d = make_backup(tmp_path, keys)
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, SimRunner())) == 0
+    assert vstate(cfg)["verify_dir"] == str(d)
+
+
+@needs_gpg
+def test_pg_restore_failure_reports_only_object_names_never_data(tmp_path, keys, genv):
+    make_backup(tmp_path, keys)
+    noise = ("pg_restore: error: Error from TOC entry 99; 0 123 TABLE DATA messages evi\n"
+             "pg_restore: error: COPY failed for table \"messages\": ERROR: bad value SECRET-ROW-42\n"
+             "DETAIL: Key (body)=(SECRET-ROW-42)\n")
+    r = SimRunner(fail_restore="pg_restore", extra_err=noise)
+    cfg = vcfg(tmp_path, keys["a"]["uid"])
+    assert eb.run_verify(cfg, mkio(tmp_path, r), str(keys["a"]["sec"])) != 0
+    err = vstate(cfg)["last_verify_error"]
+    assert "TABLE DATA messages" in err and "SECRET-ROW" not in err and "rc=" in err
+
+
+def test_tar_entries_ignore_compose_and_gpg_noise_in_backup_and_counter(tmp_path):
+    noise = ("time=2026-11-07T03:30:00Z level=warning msg=orphans\nWARN[0000] x\nWarning: y\ngpg: note\n"
+             "tar: Removing leading\ncontact_memory/\ncontact_memory/a.json\ncontact_memory/b.json\n")
+    assert eb.count_tar_entries(noise) == 3
+    cfg = mkcfg(tmp_path)
+    assert eb.run_backup(cfg, mkio(tmp_path, FakeRunner(tar_err=noise))) == 0
+    man = json.loads((cfg["dir"] / "20261107-033000" / "MANIFEST.json").read_text())
+    assert {f["name"]: f.get("tar_entries") for f in man["files"]}["contact_memory.tar.gpg"] == 3

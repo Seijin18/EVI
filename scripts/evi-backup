@@ -3,7 +3,9 @@
 
   ./scripts/evi-backup              faz o backup diario + retencao 7 diarios / 4 semanais
   ./scripts/evi-backup --dry-run    imprime o plano sem executar nem escrever nada
-  ./scripts/evi-backup --verify     (task 2.1) ainda nao implementado
+  ./scripts/evi-backup --verify     integridade do backup mais recente (SHA-256, destinatario GPG), sem chave privada
+  ./scripts/evi-backup --verify --verify-key ARQUIVO
+                                    restauracao completa em container descartavel (chave informada na hora)
 
 Roda no host, fora do EVI. Nenhum dump em texto puro toca o disco (pg_dump | gpg).
 Le do ambiente/.env SO as chaves listadas em ENV_KEYS e nunca imprime valores.
@@ -18,10 +20,13 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -64,9 +69,21 @@ HOST_TARS = (  # so com --host-tar explicito
     ("contact_memory.tar.gpg", "data/contact_memory", "."),
     ("workspace.tar.gpg", "EVI_WORKSPACE", "."),
 )
+VERIFY_IMAGE = "postgres:15-alpine"
+VERIFY_READY_TRIES = 90
+REQUIRED_STATIC = ("globals.sql.gpg", "env.gpg") + tuple(n for n, _, _ in CONTAINER_TARS)
+KEYID_RE = re.compile(r"keyid ([0-9A-Fa-f]{8,16})")
+HEXID_RE = re.compile(r"^(0x)?[0-9A-Fa-f]{8,40}$")
+NOISE_RE = re.compile(r"^(tar:|WARN|time=|level=|gpg:|Warning)")  # ruido do tar/compose/gpg no stderr
+TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+TOC_RE = re.compile(r"Error from TOC entry \d+; \d+ \d+ (.{1,80})")
+PASSPHRASE_RE = re.compile(r"No pinentry|No passphrase|cancelled|[Bb]ad passphrase|passphrase", re.I)
+PASSPHRASE_MSG = ("a chave privada tem senha: para esta verificacao exporte uma copia sem senha "
+                  "(gpg --export-secret-keys ... depois de remover a senha numa copia) e informe o arquivo")
 TAR_ERR_RE = re.compile(r"Cannot open|Permission denied|Cannot stat|Cannot read", re.I)
-COUNTS_SEMANTICS = ("restored row count of each table must lie in [counts_before, counts_after]: "
-                    "dumps run while the stack is live, rows may be added between the two snapshots")
+COUNTS_SEMANTICS = ("restored row count of each table must lie between counts_before and counts_after "
+                    "(min..max of the two): dumps run while the stack is live, rows may be added or deleted "
+                    "between the two snapshots")
 
 
 class BackupError(Exception):
@@ -204,6 +221,55 @@ class Runner:
                 p.wait()
             err.close()
 
+    def stream(self, cmds: list[list[str]], stdin_file: Path | None = None,
+               timeout: float = DEFAULT_TIMEOUT) -> tuple[list[int], int, int, str]:
+        """Como pipeline, mas le a saida do ultimo estagio SO para contar (linhas, bytes): o conteudo
+        descriptografado nunca e guardado nem impresso. stdin_file alimenta o primeiro estagio."""
+        err = tempfile.TemporaryFile()
+        procs: list[subprocess.Popen] = []
+        fin = open(stdin_file, "rb") if stdin_file is not None else None
+        timed_out = threading.Event()
+
+        def _kill():
+            timed_out.set()
+            for q in procs:
+                if q.poll() is None:
+                    q.kill()
+
+        timer = threading.Timer(timeout, _kill)
+        prev = fin
+        lines = nbytes = 0
+        try:
+            for k, c in enumerate(cmds):
+                p = subprocess.Popen(c, stdin=prev, stdout=subprocess.PIPE, stderr=err)
+                procs.append(p)
+                if prev is not None:
+                    prev.close()
+                prev = p.stdout if k < len(cmds) - 1 else None
+            timer.start()
+            noise = NOISE_RE.pattern.encode()
+            noise_re = re.compile(noise)
+            for chunk in iter(lambda: procs[-1].stdout.readline(1 << 16), b""):
+                nbytes += len(chunk)
+                if chunk.endswith(b"\n") and not noise_re.match(chunk):
+                    lines += 1
+            rcs = [p.wait() for p in procs]
+            if timed_out.is_set():
+                raise BackupError(f"timeout de {timeout:.0f}s em {Path(cmds[0][0]).name}")
+            err.seek(0)
+            return rcs, lines, nbytes, err.read().decode(errors="replace")
+        finally:
+            timer.cancel()
+            for p in procs:
+                if p.poll() is None:
+                    p.kill()
+                p.wait()
+                if p.stdout is not None:
+                    p.stdout.close()
+            if fin is not None and not fin.closed:
+                fin.close()
+            err.close()
+
     def output(self, cmd: list[str], timeout: float = QUERY_TIMEOUT) -> tuple[int, str]:
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -219,7 +285,8 @@ class Runner:
 
 
 class IO:
-    def __init__(self, runner=None, now=None, free_bytes=None, root: Path = ROOT):
+    def __init__(self, runner=None, now=None, free_bytes=None, root: Path = ROOT, sleep=None):
+        self.sleep = sleep or time.sleep
         self.runner = runner or Runner()
         self.now = now or datetime.now
         self.free_bytes = free_bytes or (lambda p: shutil.disk_usage(p).free)
@@ -241,7 +308,8 @@ def write_state(path: Path, update: dict) -> bool:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(path.parent, 0o700)
         state = {"last_ok": None, "last_error": None, "last_size": None, "last_dir": None,
-                 "extra_ok": None, "verify_ok": None, "verify_at": None}
+                 "extra_ok": None, "verify_ok": None, "verify_at": None,
+                 "verify_mode": None, "verify_dir": None, "last_verify_error": None}
         state.update(read_state(path))
         state.update(update)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".backup.", suffix=".tmp")
@@ -313,8 +381,8 @@ def count_tables(io: IO, cfg: dict, warnings: list[str]) -> dict:
 
 
 def count_tar_entries(stderr: str) -> int:
-    """tar -v escreve uma linha por entrada em stderr; mensagens 'tar:' nao contam."""
-    return sum(1 for ln in stderr.splitlines() if ln.strip() and not ln.startswith("tar:"))
+    """tar -v escreve uma linha por entrada em stderr; ruido (tar:/WARN/time=/level=/gpg:/Warning) nao conta."""
+    return sum(1 for ln in stderr.splitlines() if ln.strip() and not NOISE_RE.match(ln))
 
 
 def tar_jobs(io: IO, cfg: dict, r: str, part: Path) -> list[tuple[str, list[list[str]]]]:
@@ -487,6 +555,268 @@ def dry_run(cfg: dict, io: IO) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- verify
+
+def _safe_name(n) -> bool:
+    return (isinstance(n, str) and n not in ("", ".", "..") and "/" not in n and "\\" not in n
+            and "\0" not in n and Path(n).name == n)
+
+
+def pick_latest(base: Path) -> tuple[Path, dict]:
+    names = sorted((p.name for p in base.iterdir() if p.is_dir() and NAME_RE.match(p.name)), reverse=True) \
+        if base.is_dir() else []
+    if not names:
+        raise BackupError(f"nenhum backup valido em {base}")
+    d = base / names[0]
+    try:
+        man = json.loads((d / "MANIFEST.json").read_text())
+        files = man["files"]
+        if not isinstance(files, list) or not all(isinstance(f, dict) and {"name", "bytes", "sha256"} <= set(f)
+                                                  for f in files):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise BackupError(f"{d.name}: MANIFEST.json ausente ou invalido") from None
+    if not all(_safe_name(f["name"]) for f in files):
+        raise BackupError(f"{d.name}: manifesto suspeito (nome de arquivo com caminho)")
+    for key in ("counts_before", "counts_after"):
+        c = man.get(key) or {}
+        if not isinstance(c, dict) or not all(isinstance(t, str) and TABLE_RE.match(t) for t in c):
+            raise BackupError(f"{d.name}: manifesto suspeito (nome de tabela invalido em {key})")
+    dbs = man.get("databases")
+    if dbs is not None and not (isinstance(dbs, list) and all(isinstance(x, str) and DB_RE.match(x) for x in dbs)):
+        raise BackupError(f"{d.name}: manifesto suspeito (nome de banco invalido)")
+    return d, man
+
+
+def recipient_ids(io: IO, recipient: str) -> set[str]:
+    """Ids (keyid/fingerprint, maiusculos) do destinatario. O chaveiro publico precisa devolver
+    EXATAMENTE uma chave publica para `recipient` (zero ou varias = falha)."""
+    rc, out = io.runner.output(["gpg", "--batch", "--with-colons", "--fingerprint", "--list-keys", recipient])
+    rows = [ln.split(":") for ln in out.splitlines()] if rc == 0 else []
+    if sum(1 for f in rows if f[0] == "pub") != 1:
+        raise BackupError("destinatario GPG deve corresponder a exatamente uma chave publica no chaveiro")
+    ids: set[str] = set()
+    for f in rows:
+        if f[0] in ("pub", "sub") and len(f) > 4 and f[4]:
+            ids.add(f[4].upper())
+        elif f[0] == "fpr" and len(f) > 9 and f[9]:
+            ids.add(f[9].upper())
+    return ids
+
+
+def _id_match(keyid: str, ids: set[str]) -> bool:
+    k = keyid.upper()
+    return any(i.endswith(k) or k.endswith(i) for i in ids)
+
+
+def check_integrity(io: IO, cfg: dict, d: Path, man: dict) -> None:
+    """SHA-256/tamanho de cada arquivo, nada em texto puro, cifrado para o destinatario esperado
+    (EVI_BACKUP_GPG_RECIPIENT, obrigatorio). Nunca descriptografa nem abre pinentry.
+
+    Limite: quem trocar arquivos E manifesto por outros cifrados para a MESMA chave publica nao e
+    detectado (nao ha assinatura); isto prova integridade/consistencia, nao autenticidade."""
+    expected = cfg["recipient"]
+    if not expected:
+        raise BackupError("EVI_BACKUP_GPG_RECIPIENT nao definido: o destinatario esperado e obrigatorio no verify")
+    listed = {f["name"]: f for f in man["files"]}
+    dbs = man.get("databases") or [cfg["agent_db"], WINDMILL_DB]
+    required = {f"{db}.dump.gpg" for db in dbs} | set(REQUIRED_STATIC)
+    missing_in_manifest = sorted(required - set(listed))
+    if missing_in_manifest:
+        raise BackupError(f"manifesto sem {', '.join(missing_in_manifest)}")
+    for p in sorted(d.iterdir()):
+        if p.is_dir() or not (p.name == "MANIFEST.json" or p.name.endswith(".gpg")):
+            raise BackupError(f"{p.name}: arquivo inesperado/nao cifrado no backup")
+        if p.name != "MANIFEST.json" and p.name not in listed:
+            raise BackupError(f"{p.name}: arquivo fora do manifesto")
+    ids = recipient_ids(io, expected)
+    for name, f in listed.items():
+        p = d / name
+        if not p.is_file():
+            raise BackupError(f"{name}: arquivo ausente")
+        size = p.stat().st_size
+        if sha256_file(p) != f["sha256"]:
+            raise BackupError(f"{name}: SHA-256 diverge do manifesto (arquivo corrompido ou truncado: "
+                              f"{size} bytes, manifesto {f['bytes']})")
+        if size != f["bytes"] or size == 0:
+            raise BackupError(f"{name}: tamanho {size} diverge do manifesto ({f['bytes']})")
+        # --list-only nao descriptografa; sai 0 com ou sem chave privada. A saida e analisada
+        # independente do rc.
+        _, out = io.runner.output(["gpg", "--batch", "--pinentry-mode", "error", "--list-only",
+                                   "--list-packets", str(p)], cfg["timeout"])
+        keyids = KEYID_RE.findall(out)
+        if ":pubkey enc packet:" not in out or not keyids:
+            raise BackupError(f"{name}: nao e um arquivo GPG cifrado para chave publica")
+        if not any(_id_match(k, ids) for k in keyids):
+            raise BackupError(f"{name}: nao cifrado para o destinatario esperado")
+
+
+def _dec(home: str) -> list[str]:
+    return ["gpg", "--homedir", home, "--batch", "--pinentry-mode", "error", "--decrypt"]
+
+
+def _dx(name: str, *cmd: str) -> list[str]:
+    return ["docker", "exec", name, *cmd]
+
+
+def _decrypt_error(what: str, rcs: list[int], err: str) -> BackupError:
+    if PASSPHRASE_RE.search(err):
+        return BackupError(PASSPHRASE_MSG)
+    return BackupError(f"falha ao decifrar/processar {what} (rc={rcs})")
+
+
+def _toc_objects(err: str) -> str:
+    """Do stderr do pg_restore so os NOMES de objeto das linhas 'Error from TOC entry' (nunca texto de
+    erro/COPY/DETAIL, que podem conter dados); ate 5."""
+    objs = [m.group(1).strip() for m in map(TOC_RE.search, err.splitlines()) if m][:5]
+    return "; ".join(objs)
+
+
+class _Interrupted(BaseException):
+    pass
+
+
+def _raise_interrupt(signum, frame):
+    raise _Interrupted(f"sinal {signum}")
+
+
+def check_restore(io: IO, cfg: dict, d: Path, man: dict, key_file: Path, warnings: list[str]) -> int:
+    """Restaura num Postgres descartavel e confere contagens/tar/env; retorna quantas tabelas foram
+    comparadas. GNUPGHOME temporario (tmpfs do usuario quando houver, 0700, apagado sempre), container
+    sempre removido, nenhum texto puro em disco (so pipes). SIGTERM/SIGHUP/SIGINT disparam o `finally`;
+    SIGKILL nao pode ser interceptado (a chave temporaria ficaria no diretorio temporario)."""
+    r, t = io.runner, cfg["timeout"]
+    home = tempfile.mkdtemp(prefix="evi-verify-gpg-", dir=os.environ.get("XDG_RUNTIME_DIR") or None)
+    os.chmod(home, 0o700)
+    name = "evi-backup-verify-" + uuid.uuid4().hex[:10]
+    old = {}
+    try:
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            try:
+                old[sig] = signal.signal(sig, _raise_interrupt)
+            except ValueError:  # fora da thread principal
+                pass
+        if r.run(["gpg", "--homedir", home, "--batch", "--import", str(key_file)], QUERY_TIMEOUT) != 0:
+            raise BackupError("falha ao importar a chave informada em --verify-key")
+        rc, _ = r.output(["docker", "run", "--rm", "-d", "--name", name, "--network", "none",
+                          "--tmpfs", "/var/lib/postgresql/data", "--memory", "512m",
+                          "-e", "POSTGRES_PASSWORD=verify", VERIFY_IMAGE, "-c", "shared_buffers=32MB"], t)
+        if rc != 0:
+            raise BackupError("falha ao subir o container Postgres descartavel")
+        for _ in range(VERIFY_READY_TRIES):  # TCP: o servidor temporario do init nao escuta nele
+            if r.run(_dx(name, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"), QUERY_TIMEOUT) == 0:
+                break
+            io.sleep(1)
+        else:
+            raise BackupError("Postgres descartavel nao ficou pronto")
+        rcs, _, _, err = r.stream([_dec(home), ["docker", "exec", "-i", name, "psql", "-U", "postgres",
+                                                "-d", "postgres", "-q", "-v", "ON_ERROR_STOP=0"]],
+                                  d / "globals.sql.gpg", t)
+        if any(rcs):
+            raise _decrypt_error("globals.sql.gpg", rcs, err)
+        dbs = list(man.get("databases") or [cfg["agent_db"], WINDMILL_DB])
+        for db in dbs:
+            if r.run(_dx(name, "createdb", "-U", "postgres", db), t) != 0:
+                raise BackupError(f"falha ao criar o banco {db} no container")
+            rcs, _, _, err = r.stream([_dec(home), ["docker", "exec", "-i", name, "pg_restore", "-U", "postgres",
+                                                    "-d", db, "--no-owner"]], d / f"{db}.dump.gpg", t)
+            if any(rcs):
+                if PASSPHRASE_RE.search(err):
+                    raise _decrypt_error(f"{db}.dump.gpg", rcs, err)
+                objs = _toc_objects(err)
+                raise BackupError(f"falha ao restaurar {db}.dump.gpg (rc={rcs})" + (f"; objetos: {objs}" if objs else ""))
+        before, after = man.get("counts_before") or {}, man.get("counts_after") or {}
+        agent_db, compared = dbs[0], 0
+        for tbl in sorted(set(before) | set(after)):
+            lo, hi = before.get(tbl), after.get(tbl)
+            if lo is None or hi is None:
+                warnings.append(f"contagem da tabela {tbl} ausente no manifesto: ignorada")
+                continue
+            lo, hi = min(lo, hi), max(lo, hi)  # linhas podem ser apagadas durante o backup
+            rc, out = r.output(_dx(name, "psql", "-U", "postgres", "-d", agent_db, "-Atc",
+                                   f'select count(*) from "{tbl}"'), QUERY_TIMEOUT)
+            try:
+                got = int(out.strip()) if rc == 0 else None
+            except ValueError:
+                got = None
+            if got is None:
+                raise BackupError(f"tabela {tbl}: contagem indisponivel apos a restauracao")
+            if not lo <= got <= hi:
+                raise BackupError(f"tabela {tbl}: restaurado {got} fora de [{lo}, {hi}]")
+            compared += 1
+        if compared == 0:
+            raise BackupError("nenhuma tabela do agente foi comparada (manifesto sem contagens): restauracao nao provada")
+        for f in man["files"]:
+            if f["name"].endswith(".tar.gpg") and f.get("tar_entries") is not None:
+                rcs, lines, _, err = r.stream([_dec(home), ["tar", "-tf", "-"]], d / f["name"], t)
+                if any(rcs):
+                    raise _decrypt_error(f["name"], rcs, err)
+                if lines != f["tar_entries"]:
+                    raise BackupError(f"{f['name']}: {lines} entradas, manifesto diz {f['tar_entries']}")
+        rcs, _, nbytes, err = r.stream([_dec(home)], d / "env.gpg", t)
+        if any(rcs):
+            raise _decrypt_error("env.gpg", rcs, err)
+        if nbytes == 0:
+            raise BackupError("env.gpg esta vazio")
+        return compared
+    finally:
+        for sig, h in old.items():
+            signal.signal(sig, h)
+        r.run(["docker", "rm", "-f", name], QUERY_TIMEOUT)
+        r.run(["gpgconf", "--homedir", home, "--kill", "all"], QUERY_TIMEOUT)
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def run_verify(cfg: dict, io: IO, key_file: str | None = None) -> int:
+    os.umask(0o077)
+    cfg.setdefault("timeout", DEFAULT_TIMEOUT)
+    state_file = cfg["state_file"]
+    lock = acquire_lock(state_file)
+    if lock is None:
+        print("erro: outro backup/verify em andamento", file=sys.stderr)
+        return 4
+    try:
+        return _verify_locked(cfg, io, state_file, Path(key_file).expanduser() if key_file else None)
+    finally:
+        os.close(lock)
+
+
+def _verify_locked(cfg: dict, io: IO, state_file: Path, key_file: Path | None) -> int:
+    mode = "restore" if key_file else "integrity"
+    warnings: list[str] = []
+    d = None
+
+    def fail(msg: str) -> int:
+        write_state(state_file, {"verify_ok": False, "verify_at": io.now().isoformat(timespec="seconds"),
+                                 "verify_mode": mode, "verify_dir": str(d) if d else None,
+                                 "last_verify_error": msg})
+        print(f"erro: verify falhou: {msg}", file=sys.stderr)
+        return 1
+
+    try:
+        if key_file is not None and not key_file.is_file():
+            raise BackupError("arquivo de --verify-key nao encontrado")
+        d, man = pick_latest(cfg["dir"])
+        check_integrity(io, cfg, d, man)
+        if key_file is not None:
+            check_restore(io, cfg, d, man, key_file, warnings)
+    except BackupError as e:
+        return fail(str(e))
+    except OSError as e:
+        return fail(f"erro de E/S: {type(e).__name__}")
+    except _Interrupted as e:
+        return fail(f"interrompido ({e}); limpeza feita")
+    for w in warnings:
+        print(f"aviso: {w}", file=sys.stderr)
+    write_state(state_file, {"verify_ok": True, "verify_at": io.now().isoformat(timespec="seconds"),
+                             "verify_mode": mode, "verify_dir": str(d), "last_verify_error": None})
+    if mode == "integrity":
+        print(f"ok: {d} - integrity only (SHA-256 e destinatario conferem; restauracao NAO provada)")
+    else:
+        print(f"ok: {d} - restauracao provada (bancos, contagens, tars e .env)")
+    return 0
+
+
 # --------------------------------------------------------------------------- cli
 
 def build_parser() -> argparse.ArgumentParser:
@@ -494,19 +824,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="imprime o plano sem executar")
     p.add_argument("--host-tar", action="store_true",
                    help="tar de contact_memory/EVI_WORKSPACE no host (falha em arquivo ilegivel) em vez do agent-api")
-    p.add_argument("--verify", action="store_true", help="(nao implementado ainda)")
-    p.add_argument("--verify-key", metavar="ARQUIVO", help="(nao implementado ainda)")
+    p.add_argument("--verify", action="store_true", help="confere o backup mais recente (integridade; com --verify-key, restauracao)")
+    p.add_argument("--verify-key", metavar="ARQUIVO",
+                   help="chave privada informada na hora (nunca instalada) para a restauracao de prova; exige --verify")
     return p
 
 
 def main(argv: list[str] | None = None, io: IO | None = None, environ: dict | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.verify_key and not args.verify:
+        parser.error("--verify-key exige --verify")
     io = io or IO()
-    if args.verify or args.verify_key:
-        print("erro: --verify/--verify-key ainda nao implementado", file=sys.stderr)
-        return 2
     cfg = resolve(load_config(os.environ if environ is None else environ, io.root), io.root)
     cfg["host_tar"] = args.host_tar
+    if args.verify:
+        return run_verify(cfg, io, args.verify_key)
     if args.dry_run:
         return dry_run(cfg, io)
     return run_backup(cfg, io)

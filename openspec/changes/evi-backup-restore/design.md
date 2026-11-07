@@ -86,3 +86,8 @@ Conferido contra o ambiente real; o texto acima vale com estas correções e dec
 - **Execução real (3.3)**: sem chave GPG do usuário no host, a execução real usa uma chave **efêmera** (GNUPGHOME
   temporário, diretório temporário apagado ao final) apenas para provar o pipeline sobre o banco real e medir tempo
   e tamanho; o backup de verdade, com o destinatário real, é pendência do usuário.
+- **Limites da verificação (revisão da 2.1)**: sem chave privada, a integridade depende do `MANIFEST.json` em claro
+  e do destinatário **configurado**; trocar arquivos e manifesto por outros cifrados à mesma chave não é detectável
+  sem assinatura (declarado). A restauração completa usa chave informada na hora, importada em GNUPGHOME temporário
+  (tmpfs de usuário quando existir), apagado também em SIGTERM/SIGHUP; a chave não pode ter senha para essa execução
+  (exporte uma cópia sem senha). As contagens restauradas devem cair no intervalo [mín(antes,depois), máx(antes,depois)].

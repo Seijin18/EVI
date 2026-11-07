@@ -14,12 +14,12 @@ A daily job outside the EVI process SHALL write, for `evidb`, `windmill` (`pg_du
 - **THEN** it exits non-zero without deleting any backup and records `last_error`
 
 ### Requirement: Backups are proven restorable
-A weekly `--verify` SHALL check, without any private key on the machine, the SHA-256 of every file against the manifest and that each file is encrypted to the expected recipient, and report "integrity only". When the user supplies the private key at run time (`--verify-key <file>`), it SHALL decrypt, restore the latest backup into a disposable Postgres container without network and compare row counts with the manifest. No private key SHALL be installed by the EVI.
+A weekly `--verify` SHALL check, without any private key on the machine, the SHA-256 of every file against the manifest and that each file is encrypted to the expected recipient, and report "integrity only". When the user supplies the private key at run time (`--verify-key <file>`), it SHALL decrypt, restore the latest backup into a disposable Postgres container without network and compare, for each agent table, the restored row count with the range the manifest recorded before and after the dump (rows can change while the backup runs); a verification that compared no table SHALL fail. No private key SHALL be installed by the EVI.
 
 #### Scenario: SCN-BKP-03
 - **GIVEN** the latest backup and a private key passed with `--verify-key`
 - **WHEN** `evi-backup --verify --verify-key <file>` runs
-- **THEN** both databases restore in a throwaway container and the row counts equal the manifest
+- **THEN** both databases restore in a throwaway container and each agent table's row count is within the range recorded in the manifest
 - **AND** without `--verify-key` the same command reports "integrity only" and restores nothing
 
 #### Scenario: SCN-BKP-04
