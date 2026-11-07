@@ -11,6 +11,11 @@ unreachable is a failure): ONE alert after the 2nd consecutive failure, ONE
 state keys (wa_*). Skipped silently when EVOLUTION_API_KEY is absent or
 EVI_SOURCE_ALERTS_ENABLED=false.
 
+It also reads the backup state (~/.local/state/evi/backup.json, written by evi-backup):
+last_ok older than 36 h, no last_ok, last verify failed or unreadable file → ONE alert;
+ONE "normalizado" message when back to normal. No backup.json = feature not in use =
+silence. State key backup_alerted.
+
 Env (all optional): EVI_WATCHDOG_URL, EVI_WATCHDOG_TIMEOUT (s, default 10),
 EVI_WATCHDOG_EVOLUTION_URL (default http://127.0.0.1:8082), EVI_WATCHDOG_ENV_FILE,
 TELEGRAM_API_BASE, XDG_STATE_HOME, plus the ENV_KEYS below.
@@ -26,19 +31,23 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_URL = "http://127.0.0.1:8002/health"  # agent-api publishes 8002:8000
 DEFAULT_EVOLUTION_URL = "http://127.0.0.1:8082"
 ALERT_AFTER = 2
+BACKUP_MAX_AGE_H = 36
+BACKUP_MAX_BYTES = 1_000_000
 # The only .env lines this script ever reads.
 ENV_KEYS = frozenset({
     "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "EVOLUTION_API_KEY",
     "EVOLUTION_INSTANCE_NAME", "EVI_SOURCE_ALERTS_ENABLED",
 })
 STATE_DEFAULTS = {"failures": 0, "alerted": 0, "since": 0,
-                  "wa_failures": 0, "wa_alerted": 0, "wa_since": 0}
+                  "wa_failures": 0, "wa_alerted": 0, "wa_since": 0,
+                  "backup_alerted": 0}
 
 
 def env_value(name: str) -> str:
@@ -161,6 +170,73 @@ def send_telegram(text: str) -> bool:
         return False
 
 
+def backup_state_path() -> Path:
+    state_home = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
+    return Path(state_home) / "evi" / "backup.json"
+
+
+def backup_step(raw: str | None, now: datetime, alerted: int) -> tuple[int, str, str]:
+    """Pure decision. raw = backup.json text (None = absent). -> (backup_alerted, action, text);
+    action is none|alert|recovered. Absent file = silence; a problem alerts once.
+    last_ok written by evi-backup is NAIVE LOCAL time: naive = system local zone.
+    verify_ok=False stays a problem until the next successful verify (new backups are
+    unverified), so "normalizado" only comes after a passing verify."""
+    if raw is None:
+        return alerted, "none", ""
+    problem = ""
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("not an object")
+        last_ok = data.get("last_ok")
+        if not last_ok:
+            problem = "💾 Backup do EVI nunca concluiu com sucesso."
+        else:
+            ts = datetime.fromisoformat(str(last_ok))
+            if ts.tzinfo is None:
+                ts = ts.astimezone()  # naive -> local system zone
+            age_h = (now - ts).total_seconds() / 3600
+            if age_h < -1:
+                problem = "💾 Estado do backup do EVI inconsistente (relógio do backup à frente)."
+            elif age_h > BACKUP_MAX_AGE_H:
+                problem = f"💾 Último backup do EVI tem {int(age_h)} h (limite {BACKUP_MAX_AGE_H} h)."
+        if not problem and data.get("verify_ok") is False:
+            problem = ("💾 A última verificação do backup do EVI falhou "
+                       "(alerta até a próxima verificação semanal passar).")
+    except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+        problem = "💾 Estado do backup do EVI ilegível."
+    if problem:
+        return (alerted, "none", "") if alerted else (1, "alert", problem)
+    if alerted:
+        return 0, "recovered", "✅ Backup do EVI normalizado."
+    return 0, "none", ""
+
+
+def run_backup_step(state: dict, now: int, dry: bool) -> tuple[dict, int]:
+    """Read backup.json, decide, send. Returns ({backup_alerted}, rc); a failed send keeps
+    the old value so it is retried on the next run."""
+    path = backup_state_path()
+    try:
+        with open(path, "rb") as fh:
+            blob = fh.read(BACKUP_MAX_BYTES + 1)
+        raw = "\x00unreadable" if len(blob) > BACKUP_MAX_BYTES else blob.decode("utf-8", errors="replace")
+    except FileNotFoundError:
+        raw = None
+    except OSError:
+        raw = "\x00unreadable"  # invalid JSON -> "ilegível" alert
+    prev = state["backup_alerted"]
+    new, action, text = backup_step(raw, datetime.fromtimestamp(now, timezone.utc), prev)
+    prefix = "[dry-run] " if dry else ""
+    if action == "none":
+        return {"backup_alerted": new}, 0
+    print(f"{prefix}backup {action}: {'would send' if dry else 'sending'}")
+    if dry:
+        return {"backup_alerted": prev}, 0
+    if send_telegram(text):
+        return {"backup_alerted": new}, 0
+    return {"backup_alerted": prev}, 1
+
+
 def main(argv: list[str]) -> int:
     dry = "--dry-run" in argv
     url = os.environ.get("EVI_WATCHDOG_URL", DEFAULT_URL)
@@ -197,10 +273,15 @@ def main(argv: list[str]) -> int:
         else:
             print(f"{prefix}fail {failures} ({reason})")
     wa_new, wa_rc = whatsapp_step(state, now, dry)
-    full = {**state, **new, **wa_new}
+    try:  # the backup check must never break the health/WhatsApp checks or the state save
+        bk_new, bk_rc = run_backup_step(state, now, dry)
+    except Exception as e:
+        print(f"watchdog: backup step falhou ({type(e).__name__})", file=sys.stderr)
+        bk_new, bk_rc = {"backup_alerted": state["backup_alerted"]}, 0
+    full = {**state, **new, **wa_new, **bk_new}
     if not dry:
         save_state(state_path, full)
-    return rc or wa_rc
+    return rc or wa_rc or bk_rc
 
 
 if __name__ == "__main__":

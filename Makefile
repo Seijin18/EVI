@@ -19,6 +19,34 @@ WATCHDOG  := evi-watchdog.timer
 # Lê só uma variável do .env (nunca faz source do arquivo).
 envval = $$(grep -m1 '^$(1)=' .env 2>/dev/null | cut -d= -f2-)
 
+# Linha "Backup:" do status: lê ~/.local/state/evi/backup.json (XDG_STATE_HOME), só leitura.
+define BACKUP_PY
+import json, os, datetime as D
+p = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "evi", "backup.json")
+def main():
+    try:
+        d = json.load(open(p))
+        assert isinstance(d, dict)
+    except FileNotFoundError:
+        return "Backup: não configurado"
+    except BaseException:
+        return "Backup: estado ilegível"
+    try:
+        t = D.datetime.fromisoformat(d["last_ok"])
+        t = t.astimezone() if t.tzinfo is None else t
+        h = (D.datetime.now(D.timezone.utc) - t).total_seconds() / 3600
+        a = "inconsistente" if h < -1 else ("há %d h" % h if h >= 1 else "há menos de 1 h")
+    except Exception:
+        a = "nunca concluiu"
+    v = {True: "ok", False: "falhou"}.get(d.get("verify_ok"), "nunca")
+    return "Backup: %s (verify: %s)" % (a, v)
+try:
+    print(main())
+except BaseException:
+    print("Backup: estado ilegível")
+endef
+export BACKUP_PY
+
 .PHONY: up status down logs
 
 up:
@@ -59,6 +87,9 @@ status:
 	@echo
 	@echo "== Watchdog =="
 	@systemctl --user is-active $(WATCHDOG) 2>/dev/null | sed 's/^/timer: /' || echo "timer: não instalado"
+	@echo
+	@echo "== Backup =="
+	@python3 -c "$$BACKUP_PY" || true
 
 logs:
 	@docker compose logs -f --tail=50 agent-api

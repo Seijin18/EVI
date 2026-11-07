@@ -1,5 +1,6 @@
 """SCN-REL-01: watchdog alerts once after the 2nd failure, once on recovery.
-SCN-REL-03: WhatsApp (Evolution connectionState) alerts once, reconnection once."""
+SCN-REL-03: WhatsApp (Evolution connectionState) alerts once, reconnection once.
+SCN-BKP-05: backup.json stale (>36 h) / failed verify / unreadable alerts once, recovery once."""
 import importlib.machinery
 import importlib.util
 import json
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -245,3 +247,183 @@ def test_env_reader_only_reads_allowed_keys(tmp_path, monkeypatch):
     assert mod.env_value("EVOLUTION_API_KEY") == "abc"
     assert mod.env_value("EVOLUTION_INSTANCE_NAME") == "inst"
     assert mod.env_value("OPENROUTER_API_KEY") == ""
+
+
+# --- SCN-BKP-05: backup state ---------------------------------------------------------------
+
+def _backup_file(tmp_path):
+    d = tmp_path / "evi"
+    d.mkdir(exist_ok=True)
+    return d / "backup.json"
+
+
+def _write_backup(tmp_path, age_h=1.0, **extra):
+    ts = (datetime.now(timezone.utc) - timedelta(hours=age_h)).isoformat(timespec="seconds")
+    data = {"last_ok": ts, "last_error": None, "verify_ok": None, **extra}
+    _backup_file(tmp_path).write_text(json.dumps(data))
+
+
+def _bk(f):
+    return [m for m in f.sent if "ackup" in m[1]]
+
+
+def test_backup_40h_alerts_once_then_recovers(env, tmp_path):
+    f, e = env
+    _write_backup(tmp_path, age_h=40)
+    run(e)
+    run(e)
+    assert len(_bk(f)) == 1 and "40+h" in f.sent[0][1]
+    _write_backup(tmp_path, age_h=0.1)
+    run(e)
+    assert len(f.sent) == 2 and "normalizado" in f.sent[1][1]
+    run(e)
+    assert len(f.sent) == 2
+
+
+def test_backup_verify_failed_alerts_then_recovers(env, tmp_path):
+    f, e = env
+    _write_backup(tmp_path, verify_ok=False)
+    run(e)
+    run(e)
+    assert len(f.sent) == 1 and "verifica" in f.sent[0][1]
+    _write_backup(tmp_path, verify_ok=True)
+    run(e)
+    assert len(f.sent) == 2 and "normalizado" in f.sent[1][1]
+
+
+def test_backup_absent_is_silent(env):
+    f, e = env
+    for _ in range(3):
+        run(e)
+    assert f.sent == []
+
+
+def test_backup_without_last_ok_alerts_once(env, tmp_path):
+    f, e = env
+    _backup_file(tmp_path).write_text(json.dumps({"last_ok": None, "last_error": "boom"}))
+    run(e)
+    run(e)
+    assert len(f.sent) == 1 and "nunca" in f.sent[0][1] and "boom" not in f.sent[0][1]
+
+
+@pytest.mark.parametrize("raw", ["{not json", "[1, 2]", '{"last_ok": "ontem"}'])
+def test_backup_unreadable_alerts_once(env, tmp_path, raw):
+    f, e = env
+    _backup_file(tmp_path).write_text(raw)
+    r = run(e)
+    run(e)
+    assert r.returncode == 0 and len(f.sent) == 1 and "ileg" in f.sent[0][1]
+
+
+def test_backup_age_limit_36h(env, tmp_path):
+    f, e = env
+    _write_backup(tmp_path, age_h=35 + 59 / 60)
+    run(e)
+    assert f.sent == []
+    _write_backup(tmp_path, age_h=36 + 1 / 60)
+    run(e)
+    assert len(f.sent) == 1
+
+
+def test_backup_dry_run_sends_nothing(env, tmp_path):
+    f, e = env
+    _write_backup(tmp_path, age_h=40)
+    assert "backup alert" in run(e, "--dry-run").stdout
+    assert f.sent == [] and not (tmp_path / "evi-watchdog").exists()
+    run(e)
+    assert len(f.sent) == 1
+
+
+def test_backup_step_is_pure_and_does_not_repeat():
+    mod = importlib.machinery.SourceFileLoader("evi_watchdog_mod", str(SCRIPT))
+    spec = importlib.util.spec_from_loader(mod.name, mod)
+    w = importlib.util.module_from_spec(spec)
+    mod.exec_module(w)
+    now = datetime(2026, 1, 3, tzinfo=timezone.utc)
+    stale = json.dumps({"last_ok": "2026-01-01T00:00:00+00:00"})
+    fresh = json.dumps({"last_ok": "2026-01-02T23:00:00+00:00", "verify_ok": True})
+    a, act, txt = w.backup_step(stale, now, 0)
+    assert (a, act) == (1, "alert") and txt
+    assert w.backup_step(stale, now, 1) == (1, "none", "")
+    assert w.backup_step(fresh, now, 1)[:2] == (0, "recovered")
+    assert w.backup_step(fresh, now, 0) == (0, "none", "")
+    assert w.backup_step(None, now, 1) == (1, "none", "")
+
+
+def _load_wd():
+    ld = importlib.machinery.SourceFileLoader("evi_watchdog_mod2", str(SCRIPT))
+    spec = importlib.util.spec_from_loader(ld.name, ld)
+    w = importlib.util.module_from_spec(spec)
+    ld.exec_module(w)
+    return w
+
+
+def test_backup_step_exploding_does_not_break_other_checks(tmp_path, monkeypatch):
+    w = _load_wd()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("EVI_WATCHDOG_ENV_FILE", str(tmp_path / "no.env"))
+    monkeypatch.setenv("EVI_SOURCE_ALERTS_ENABLED", "false")
+    monkeypatch.setenv("EVI_WATCHDOG_URL", "http://127.0.0.1:1/health")
+    monkeypatch.setattr(w, "whatsapp_step", lambda s, n, d: ({"wa_failures": 5}, 0))
+    monkeypatch.setattr(w, "send_telegram", lambda t: True)
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(w, "run_backup_step", boom)
+    assert w.main([]) == 0
+    st = w.load_state(tmp_path / "evi-watchdog" / "state")
+    assert st["wa_failures"] == 5 and st["failures"] == 1 and st["backup_alerted"] == 0
+    assert w.main([]) == 0
+    st = w.load_state(tmp_path / "evi-watchdog" / "state")
+    assert st["failures"] == 2 and st["alerted"] == 1
+
+
+@pytest.mark.parametrize("payload", [b"\xff\xfe\x00", b"[" * 100000, b"x" * 1_100_000], ids=["bad-bytes", "deep", "huge"])
+def test_backup_pathological_file_alerts_once(env, tmp_path, payload):
+    f, e = env
+    _backup_file(tmp_path).write_bytes(payload)
+    r = run(e)
+    run(e)
+    assert r.returncode == 0 and len(f.sent) == 1 and "ileg" in f.sent[0][1]
+
+
+def test_backup_directory_in_place_of_file_alerts_once(env, tmp_path):
+    f, e = env
+    _backup_file(tmp_path).mkdir()
+    run(e)
+    run(e)
+    assert len(f.sent) == 1 and "ileg" in f.sent[0][1]
+
+
+def test_backup_naive_last_ok_is_local_time(env, tmp_path):
+    f, e = env
+    # evi-backup writes naive LOCAL time; run the watchdog in a far-from-UTC zone
+    e["TZ"] = "America/Sao_Paulo"
+    local = datetime.now(timezone(timedelta(hours=-3)))
+    for age, expect in ((33.5, 0), (36.5, 1)):
+        ts = (local - timedelta(hours=age)).replace(tzinfo=None).isoformat(timespec="seconds")
+        _backup_file(tmp_path).write_text(json.dumps({"last_ok": ts, "verify_ok": True}))
+        (tmp_path / "evi-watchdog" / "state").unlink(missing_ok=True)
+        f.sent.clear()
+        run(e)
+        assert len(f.sent) == expect, age
+
+
+def test_backup_last_ok_in_future_alerts_once(env, tmp_path):
+    f, e = env
+    _write_backup(tmp_path, age_h=-5)
+    run(e)
+    run(e)
+    assert len(f.sent) == 1 and "inconsistente" in f.sent[0][1]
+
+
+def test_backup_failed_verify_persists_until_next_ok_verify(env, tmp_path):
+    f, e = env
+    _write_backup(tmp_path, age_h=1, verify_ok=False)
+    run(e)
+    _write_backup(tmp_path, age_h=0.1, verify_ok=False)  # new backup, still unverified
+    run(e)
+    assert len(f.sent) == 1 and "pr%C3%B3xima" in f.sent[0][1]
+    _write_backup(tmp_path, age_h=0.1, verify_ok=True)
+    run(e)
+    assert len(f.sent) == 2 and "normalizado" in f.sent[1][1]

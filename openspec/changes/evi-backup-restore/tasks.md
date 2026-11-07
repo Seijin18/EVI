@@ -24,7 +24,7 @@
 
 ## 3. Alerta e fechamento
 
-- [ ] 3.1 Watchdog lê `backup.json` (idade > 36 h ou verify falho → um alerta + um "normalizado"); `make status` mostra a idade
+- [x] 3.1 Watchdog lê `backup.json` (idade > 36 h ou verify falho → um alerta + um "normalizado"); `make status` mostra a idade
   - SCN-BKP-05
   - Files: `scripts/evi-watchdog`, `Makefile`, `tests/unit/test_watchdog.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_watchdog.py -q`
