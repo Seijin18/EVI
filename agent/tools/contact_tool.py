@@ -236,6 +236,11 @@ def set_whatsapp_contact_name(
     if not resolved:
         return err
     jid, current_label = resolved
+    from services.contact_registry import non_person_refusal
+
+    refusal = non_person_refusal(jid)
+    if refusal:
+        return f"Não salvei: {refusal}."
     aliases = [a.strip() for a in also_known_as.split(",") if a.strip()]
     whatsapp_label = current_label
     if current_label.casefold() == display.casefold():

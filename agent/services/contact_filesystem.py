@@ -538,11 +538,54 @@ def resolve_contact_for_query(query: str) -> tuple[tuple[str, str], str] | tuple
     )
 
 
-def search_contacts(query: str, *, limit: int = 5) -> list[dict[str, Any]]:
-    """Find contacts by display name, alias, WhatsApp profile name or phone."""
+def search_contacts(
+    query: str, *, limit: int = 5, kinds: list[str] | None = None
+) -> list[dict[str, Any]]:
+    """Find contacts by display name, alias, WhatsApp profile name or phone.
+
+    First the single SQL search (``contact_registry.search_db_contacts``: whole-name match,
+    then person before group). When SQL already holds a whole-name match (or the query is a
+    number with a hit) that is the answer. Otherwise the old scan of
+    ``collect_known_contacts`` (filesystem directories, commitment sources, Evolution) also
+    runs and is merged in (dedupe by JID, whole-name match first), so an exact "Ana" that
+    only lives outside the DB is not hidden by "Ana Paula" in the DB."""
     q = (query or "").strip()
     if not q:
         return []
+    db_hits: list[dict[str, Any]] = []
+    try:
+        from services.contact_registry import has_exact_name, search_db_contacts, search_query_terms
+
+        db_hits = search_db_contacts(q, limit=limit, kinds=kinds)
+        _tokens, phones, partial = search_query_terms(q)
+        if db_hits and (
+            any(has_exact_name(c, q) for c in db_hits) or ((phones or partial) and not _tokens)
+        ):
+            return db_hits
+    except Exception as exc:
+        from services.soft_fail import soft_fail
+        soft_fail("contact_filesystem.search_contacts", exc)
+    scan = _scan_known_contacts(q, limit)
+    if kinds:
+        from services.phone_identity import jid_kind
+
+        scan = [c for c in scan if jid_kind(c.get("jid")) in kinds]
+    if db_hits:
+        seen = {c.get("jid") for c in db_hits}
+        merged = db_hits + [c for c in scan if c.get("jid") not in seen]
+        try:
+            from services.contact_registry import has_exact_name
+
+            merged.sort(key=lambda c: not has_exact_name(c, q))  # stable: exact first
+        except Exception:
+            pass
+        return merged[:limit]
+    if scan or kinds:
+        return scan
+    return _evolution_fallback(q, limit)
+
+
+def _scan_known_contacts(q: str, limit: int) -> list[dict[str, Any]]:
     contacts = collect_known_contacts()
     digits = _digits_only(q)
     jid_guess = phone_to_jid(q) if digits else ""
@@ -589,19 +632,10 @@ def search_contacts(query: str, *, limit: int = 5) -> list[dict[str, Any]]:
         out.append(c)
         if len(out) >= limit:
             break
-    if out:
-        return out
+    return out
 
-    try:
-        from services.contact_registry import search_db_contacts
 
-        db_hits = search_db_contacts(q, limit=limit)
-        if db_hits:
-            return db_hits
-    except Exception as exc:
-        from services.soft_fail import soft_fail
-        soft_fail("contact_filesystem.search_contacts", exc)
-
+def _evolution_fallback(q: str, limit: int) -> list[dict[str, Any]]:
     try:
         from services.evolution_discovery import search_evolution_contacts
 

@@ -1432,7 +1432,7 @@ def test_upsert_fills_kind_phone_and_accent_insensitive_name_norm():
     db.upsert_whatsapp_contact(jid, display_name="Lígia Çá", aliases=["Ligi"])
     row = db.get_whatsapp_contact(jid)
     assert row["kind"] == "person" and row["phone_e164"] == e164 and row["dup_of"] is None
-    assert row["name_norm"] == "ligia ca ligi"
+    assert row["name_norm"] == "ligia ca|ligi"
     assert row["display_name"] == "Lígia Çá" and row["name_source"] == "user"
 
 

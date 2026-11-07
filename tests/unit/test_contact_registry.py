@@ -37,14 +37,22 @@ def test_assign_and_search_by_display_name():
     def fake_get(j):
         return store.get(j)
 
-    def fake_list(limit=500):
-        return list(store.values())
+    def fake_search(tokens, phones, kinds=None, limit=10, *, phone_partial=""):
+        from services.evolution_discovery import fold
+
+        out = []
+        for row in store.values():
+            norm = fold(" ".join([row.get("display_name") or "", *row.get("aliases", []),
+                                  row.get("whatsapp_label") or ""]))
+            if tokens and all(t in norm for t in tokens):
+                out.append(row)
+        return out[:limit]
 
     with tempfile.TemporaryDirectory() as tmp:
         os.environ["EVI_CONTACT_MEMORY_DIR"] = tmp
         with patch("db.init_db"), patch("db.upsert_whatsapp_contact", side_effect=fake_upsert), patch(
             "db.get_whatsapp_contact", side_effect=fake_get
-        ), patch("db.list_whatsapp_contacts_db", side_effect=fake_list):
+        ), patch("db.search_whatsapp_contacts", side_effect=fake_search):
             assign_contact_name(
                 jid,
                 display_name="Pedro Unna",
@@ -179,7 +187,7 @@ def test_contact_identity_kind_phone_and_name_norm():
 
     kind, e164, norm = db._contact_identity("5511959875299@s.whatsapp.net", "Lígia", ["Liginha"], "PN")
     assert (kind, e164) == ("person", "5511959875299")
-    assert norm == "ligia liginha pn"
+    assert norm == "ligia|liginha|pn"
     # old BR mobile without the ninth digit normalizes to the same number
     assert db._contact_identity("551196987529@s.whatsapp.net", None, None, None)[1] == "5511996987529"
     assert db._contact_identity("120363@g.us", "Grupo", None, None)[:2] == ("group", None)

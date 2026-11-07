@@ -35,7 +35,7 @@ def _update(text, **extra):
 
 
 def _contacts(rows):
-    return patch("services.contact_filesystem.search_contacts", lambda q, limit=10: rows)
+    return patch("services.contact_filesystem.search_contacts", lambda q, limit=10, **kw: rows)
 
 
 def _ok_llm(m, s):

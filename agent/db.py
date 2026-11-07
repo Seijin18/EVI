@@ -814,7 +814,14 @@ def _contact_identity(
         info = normalize_phone("+" + user)
         e164 = info.e164 if info.valid else None
     names = [display_name or "", *[a for a in (aliases or []) if isinstance(a, str)], whatsapp_label or ""]
-    name_norm = fold(" ".join(n for n in names if n))
+    # Names are kept SEPARATE ("display|alias|label", each folded, deduped, no empties) so the
+    # search can tell "a whole name equals the query" from tokens spread over several names.
+    folded: List[str] = []
+    for n in names:
+        f = " ".join(fold((n or "").replace("|", " ")).split())
+        if f and f not in folded:
+            folded.append(f)
+    name_norm = "|".join(folded)
     return kind, e164, name_norm
 
 
@@ -1001,9 +1008,11 @@ def bulk_touch_whatsapp_labels(items: List[tuple[str, str]]) -> int:
                         VALUES %s
                         ON CONFLICT (jid) DO UPDATE SET
                             whatsapp_label = EXCLUDED.whatsapp_label,
-                            name_norm = btrim(COALESCE(c.name_norm, '') || CASE
-                                WHEN position(EXCLUDED.name_norm in COALESCE(c.name_norm, '')) > 0
-                                THEN '' ELSE ' ' || EXCLUDED.name_norm END),
+                            name_norm = CASE
+                                WHEN COALESCE(c.name_norm, '') = '' THEN EXCLUDED.name_norm
+                                WHEN position('|' || EXCLUDED.name_norm || '|' in '|' || c.name_norm || '|') > 0
+                                THEN c.name_norm
+                                ELSE c.name_norm || '|' || EXCLUDED.name_norm END,
                             updated_at = NOW()
                         WHERE EXCLUDED.whatsapp_label IS NOT NULL
                           AND COALESCE(c.whatsapp_label, '') = ''
@@ -1189,6 +1198,88 @@ def get_whatsapp_contact(jid: str) -> Dict[str, Any] | None:
             )
             row = cur.fetchone()
     return dict(row) if row else None
+
+
+def _like_escape(token: str) -> str:
+    return token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def search_whatsapp_contacts(
+    name_tokens: List[str],
+    phone_variants: List[str],
+    kinds: List[str] | None = None,
+    limit: int = 10,
+    *,
+    phone_partial: str = "",
+) -> List[Dict[str, Any]]:
+    """The single contact search (SQL): by folded name, alias or phone.
+
+    A row matches when EVERY token of ``name_tokens`` (already folded by the caller via
+    ``evolution_discovery.fold``) is inside ``name_norm``, OR its number equals one of
+    ``phone_variants`` (digits, or ``<digits>@s.whatsapp.net`` JIDs; ``phone_e164`` or the
+    JID's number), OR ``phone_partial`` (>= 4 digits) is the END of a person JID's number.
+    Order: a whole name equal to the query first, then person < lid < other < group (by JID
+    suffix), shorter ``name_norm``, jid. ``name_norm`` holds names separated by ``|``.
+    A row with ``dup_of`` set is left out while its canonical row exists, unless the number
+    matched exactly. ``kinds`` restricts to those kinds (derived from the JID suffix)."""
+    toks = [t for t in (name_tokens or []) if t]
+    digits = sorted({d for d in ("".join(ch for ch in str(v).split("@", 1)[0] if ch.isdigit())
+                                  for v in (phone_variants or [])) if d})
+    partial = "".join(ch for ch in (phone_partial or "") if ch.isdigit())
+    if len(partial) < 4:
+        partial = ""
+    if not toks and not digits and not partial:
+        return []
+    num = "split_part(split_part(w.jid, '@', 1), ':', 1)"
+    # Kind from the JID suffix, not the column: rows not yet migrated (kind NULL) must rank
+    # and filter the same as migrated ones.
+    jkind = (
+        "(CASE WHEN w.jid LIKE '%%@s.whatsapp.net' THEN 'person' WHEN w.jid LIKE '%%@lid' THEN 'lid' "
+        "WHEN w.jid LIKE '%%@g.us' THEN 'group' ELSE 'other' END)"
+    )
+    exact_phone = f"(w.phone_e164 = ANY(%(digits)s) OR {num} = ANY(%(digits)s))"
+    conds: List[str] = []
+    params: Dict[str, Any] = {"digits": digits, "limit": max(1, int(limit))}
+    if toks:
+        parts = []
+        for i, t in enumerate(toks):
+            params[f"t{i}"] = f"%{_like_escape(t)}%"
+            parts.append(f"COALESCE(w.name_norm, '') LIKE %(t{i})s")
+        conds.append("(" + " AND ".join(parts) + ")")
+    if digits:
+        conds.append(exact_phone)
+    if partial:
+        # Suffix of a person's number only ("final 4821"): never @lid/other/group.
+        params["partial"] = f"%{_like_escape(partial)}"
+        conds.append(f"({jkind} = 'person' AND {num} LIKE %(partial)s)")
+    where = "(" + " OR ".join(conds) + ")"
+    canon = "NOT EXISTS (SELECT 1 FROM whatsapp_contacts c2 WHERE c2.jid = w.dup_of)"
+    if digits:
+        where += f" AND (w.dup_of IS NULL OR {exact_phone} OR {canon})"
+    else:
+        where += f" AND (w.dup_of IS NULL OR {canon})"
+    if kinds:
+        params["kinds"] = list(kinds)
+        where += f" AND {jkind} = ANY(%(kinds)s)"
+    params["exact"] = "%|" + _like_escape(" ".join(toks)) + "|%"
+    has_exact = "1" if toks else "0"
+    sql = f"""
+        SELECT w.jid, w.whatsapp_label, w.display_name, w.aliases, w.phone, w.notes,
+               w.name_source, w.kind, w.phone_e164, w.name_norm, w.dup_of
+        FROM whatsapp_contacts w
+        WHERE {where}
+        ORDER BY (CASE WHEN {has_exact} = 1 AND ('|' || COALESCE(w.name_norm, '') || '|') LIKE %(exact)s
+                       THEN 0 ELSE 1 END),
+                 (CASE WHEN w.jid LIKE '%%@s.whatsapp.net' THEN 0 WHEN w.jid LIKE '%%@lid' THEN 1
+                       WHEN w.jid LIKE '%%@g.us' THEN 3 ELSE 2 END),
+                 length(COALESCE(w.name_norm, '')), w.jid
+        LIMIT %(limit)s
+    """
+    with _conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(sql, params)
+            rows = cur.fetchall()
+    return [dict(r) for r in rows]
 
 
 def set_name_prompt_ignored(jid: str, until: Any) -> None:

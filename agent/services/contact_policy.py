@@ -433,6 +433,9 @@ def _dedupe(cands: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def _groups_by_name(q: str) -> List[Dict[str, Any]]:
+    """Evolution fallback for groups not (yet) in the contacts table; the SQL search is
+    tried first; it is merged with them for a group hint and used alone as the
+    fallback when a person-targeted query finds no person and no group."""
     try:
         from services.evolution_discovery import fetch_evolution_chats, name_query_matches
 
@@ -486,7 +489,12 @@ def resolve_target(raw: str, kind_hint: str | None = None) -> Resolution:
         try:
             from services.contact_filesystem import search_contacts
 
-            found = search_contacts(q, limit=10)
+            # Same single SQL search as everywhere (person before group); a group hint
+            # restricts it to groups so people with the same name cannot crowd them out.
+            if kind_hint == "group":
+                found = search_contacts(q, limit=50, kinds=["group"])
+            else:
+                found = search_contacts(q, limit=10)
         except Exception as exc:  # noqa: BLE001
             soft_fail("contact_policy.resolve_name", exc)
             found = []
@@ -496,9 +504,9 @@ def resolve_target(raw: str, kind_hint: str | None = None) -> Resolution:
         groups = [c for c in found_c if c["kind"] == "group"]
         people = [c for c in found_c if c["kind"] != "group"]
         if kind_hint == "group":
-            cands = _dedupe(groups + _groups_by_name(q))
+            cands = _dedupe(groups + _groups_by_name(q))  # DB groups + Evolution ones
         else:
-            cands = people or _dedupe(groups + _groups_by_name(q))
+            cands = people or _dedupe(groups or _groups_by_name(q))
         if len(q.split()) > 1:
             cands = [c for c in cands if _covers(c["label"], q)]
     if not cands:

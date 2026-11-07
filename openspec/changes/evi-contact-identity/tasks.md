@@ -18,7 +18,7 @@
 
 ## 3. Busca e fusão
 
-- [ ] 3.1 Busca única em SQL (nome normalizado, apelido, telefone; pessoa antes de grupo) usada também por `contact_policy.resolve_target`; `set_whatsapp_contact_name` recusa grupo
+- [x] 3.1 Busca única em SQL (nome normalizado, apelido, telefone; pessoa antes de grupo) usada também por `contact_policy.resolve_target`; `set_whatsapp_contact_name` recusa grupo
   - SCN-CID-05, SCN-CID-06
   - Files: `agent/services/contact_registry.py`, `agent/services/contact_filesystem.py`, `agent/services/contact_policy.py`, `agent/tools/contact_tool.py`, `tests/unit/test_contact_tool.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_contact_tool.py tests/unit/test_contact_lookup_fixes.py -q`

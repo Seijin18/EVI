@@ -31,7 +31,7 @@ def env(monkeypatch):
     st.edits = []
     st.markups = []
 
-    monkeypatch.setattr(cf, "search_contacts", lambda q, limit=5: [
+    monkeypatch.setattr(cf, "search_contacts", lambda q, limit=5, **kw: [
         c for c in st.known if cf._fold(q) in cf._fold(c["label"]) or cf._digits_only(q) and cf._digits_only(q) in c["jid"]
     ])
     monkeypatch.setattr("services.evolution_discovery.fetch_evolution_chats", lambda **k: st.chats)

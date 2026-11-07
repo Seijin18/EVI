@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from services.contact_filesystem import phone_to_jid, update_contact_label
+from services.contact_filesystem import update_contact_label
 
 
 _PHONE_LIKE = re.compile(r"^[\d\s+()\-.]*$")
@@ -131,6 +131,18 @@ def sync_evolution_contacts(*, limit: int | None = None) -> int:
     return count
 
 
+def non_person_refusal(jid: str) -> str:
+    """Why a JID cannot take a person's name ("" when it can): only person and lid JIDs."""
+    from services.phone_identity import jid_kind
+
+    kind = jid_kind(jid)
+    if kind == "group":
+        return "é um grupo; nomes são só para pessoas"
+    if kind == "other":
+        return "não é uma conversa de pessoa (canal, status ou outro); nomes são só para pessoas"
+    return ""
+
+
 def assign_contact_name(
     jid: str,
     *,
@@ -139,7 +151,10 @@ def assign_contact_name(
     whatsapp_label: str = "",
     name_source: str = "user",
 ) -> dict[str, Any]:
-    """Set preferred display name and optional aliases for a JID."""
+    """Set preferred display name and optional aliases for a JID (people only, never a group)."""
+    refusal = non_person_refusal(jid)
+    if refusal:
+        raise ValueError(refusal)
     from db import get_whatsapp_contact, init_db, upsert_whatsapp_contact
 
     init_db()
@@ -167,6 +182,7 @@ def assign_contact_name(
 
 
 def db_contacts_map() -> dict[str, dict[str, Any]]:
+    """Bulk read of every contact row (used by collect_known_contacts, not by searches)."""
     from db import init_db, list_whatsapp_contacts_db
 
     init_db()
@@ -187,45 +203,82 @@ def merge_db_fields(contact: dict[str, Any], row: dict[str, Any] | None) -> dict
     return out
 
 
-def _name_score(label: str, query: str) -> int:
-    from services.evolution_discovery import fold, name_query_matches
-
-    if not label or not query:
-        return 0
-    if fold(label) == fold(query):
-        return 100
-    if name_query_matches(label, query):
-        return 85
-    return 0
+_PHONE_QUERY_RE = re.compile(r"^[\d\s+\-().]+$")
 
 
-def search_db_contacts(query: str, *, limit: int = 5) -> list[dict[str, Any]]:
-    """Search Postgres contacts by display name, alias, whatsapp label or phone."""
+def search_query_terms(query: str) -> tuple[list[str], list[str], str]:
+    """(folded name tokens, phone variants, partial digits) of a typed query.
+
+    A query made only of digits/phone punctuation is a phone (BR ninth-digit variants plus a
+    last-digits match) AND still a name search (a group called "Formatura 2024")."""
+    from services.evolution_discovery import fold
+    from services.phone_identity import normalize_phone, variants
+
     q = (query or "").strip()
-    if not q:
+    tokens = [t for t in fold(q).split() if len(t) >= 2]
+    if len(tokens) == 1 and len(tokens[0]) < 3:
+        tokens = []
+    if _PHONE_QUERY_RE.match(q):
+        # Only a single bare number ("2024") doubles as a name; "+55 11 8765-4321" is a phone.
+        tokens = tokens if len(tokens) == 1 and tokens[0].isalnum() else []
+        info = normalize_phone(q)
+        return tokens, (variants(info.e164) if info.valid else []), _digits_only(q)
+    return tokens, [], ""
+
+
+def contact_names_folded(row: dict[str, Any]) -> list[str]:
+    """Every name of a contact (display, aliases, WhatsApp label, label), folded."""
+    from services.evolution_discovery import fold
+
+    names = [row.get("display_name"), row.get("whatsapp_label"), row.get("label"),
+             *_normalize_aliases(row.get("aliases"))]
+    out: list[str] = []
+    for n in names:
+        f = fold(n or "")
+        if f and f not in out:
+            out.append(f)
+    return out
+
+
+def has_exact_name(row: dict[str, Any], query: str) -> bool:
+    from services.evolution_discovery import fold
+
+    q = fold(query)
+    return bool(q) and q in contact_names_folded(row)
+
+
+def _tokens_in_one_name(row: dict[str, Any], tokens: list[str]) -> bool:
+    return any(all(t in name for t in tokens) for name in contact_names_folded(row))
+
+
+def search_db_contacts(
+    query: str, *, limit: int = 5, kinds: list[str] | None = None
+) -> list[dict[str, Any]]:
+    """The single contact search (SQL, ``db.search_whatsapp_contacts``): name, alias,
+    WhatsApp label or phone; a whole-name match first, then person before group.
+
+    With 2+ name tokens, all of them must sit inside ONE name of the contact ("Pedro Silva"
+    must not match display "Pedro" + label "João Silva"); rows reached by phone are kept."""
+    from db import init_db, search_whatsapp_contacts
+
+    tokens, phones, partial = search_query_terms(query)
+    if not (tokens or phones or partial):
         return []
-    digits = _digits_only(q)
-    jid_guess = phone_to_jid(q) if digits else ""
-
-    scored: list[tuple[int, dict[str, Any]]] = []
-    for row in db_contacts_map().values():
-        jid = row.get("jid") or ""
-        best = 0
-        for name in searchable_names(row):
-            best = max(best, _name_score(name, q))
-        if jid_guess and jid == jid_guess:
-            best = max(best, 90)
-        elif digits:
-            jid_digits = _digits_only(jid.split("@", 1)[0])
-            phone_digits = _digits_only(row.get("phone") or "")
-            if digits in jid_digits or digits in phone_digits:
-                best = max(best, 70)
-        if best:
-            contact = merge_db_fields({"jid": jid}, row)
-            scored.append((best, contact))
-
-    scored.sort(key=lambda x: (-x[0], (x[1].get("label") or "").casefold()))
-    return [c for _, c in scored[:limit]]
+    init_db()
+    by_name_only = len(tokens) >= 2 and not phones and not partial
+    rows = search_whatsapp_contacts(
+        tokens, phones, kinds, limit * 4 if by_name_only else limit, phone_partial=partial
+    )
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        contact = merge_db_fields({"jid": row.get("jid") or ""}, row)
+        if by_name_only and not _tokens_in_one_name(contact, tokens):
+            continue
+        contact["kind"] = row.get("kind") or ""
+        contact["phone_e164"] = row.get("phone_e164") or ""
+        contact["dup_of"] = row.get("dup_of") or ""
+        out.append(contact)
+    return out[:limit]
 
 
 def format_contact_names(row: dict[str, Any] | None, fallback: str = "") -> str:
