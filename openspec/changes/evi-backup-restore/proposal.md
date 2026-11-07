@@ -23,8 +23,8 @@ perder o que aprendeu e o que prometeu.
 
 Novo: `scripts/evi-backup`, `scripts/systemd/evi-backup.{service,timer}`,
 `scripts/systemd/evi-backup-verify.{service,timer}`. Alterado: `scripts/evi-watchdog`, `Makefile`,
-`docs/operations.md`, `docs/security/{findings,threat-model}.md`, `.gitignore`. Spec:
-`remote-access`. Sem container permanente; **sem LLM**; RAM: ~80 MB só durante o `--verify`.
+`docs/operations.md`, `docs/security/{findings,threat-model}.md`. Spec:
+`data-long-memory`. Sem container permanente; **sem LLM**; RAM: ~80 MB só durante o `--verify`.
 
 ## Validação em uso real
 

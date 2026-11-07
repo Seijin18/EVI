@@ -2,7 +2,7 @@
 
 - [ ] 1.1 `scripts/evi-backup`: dumps (`evidb`, `windmill`, globals), tar de `contact_memory` e `EVI_WORKSPACE`, `.env`, cifra GPG em pipeline, manifesto, `.partial` → rename, `--dry-run`, estado em `backup.json`
   - SCN-BKP-01
-  - Files: `scripts/evi-backup`, `tests/unit/test_backup.py`, `.gitignore`
+  - Files: `scripts/evi-backup`, `tests/unit/test_backup.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_backup.py -q`
 
 - [ ] 1.2 Retenção 7 diários + 4 semanais, recusa sem destinatário ou com < 2 GB livres, segundo destino opcional (`EVI_BACKUP_EXTRA_DIR`)
@@ -12,7 +12,7 @@
 
 ## 2. Verificação
 
-- [ ] 2.1 `--verify`: SHA-256 + `pg_restore --list`; com chave, restaura em container descartável (`--network none`, tmpfs, 256 MB) e compara linhas com o manifesto
+- [ ] 2.1 `--verify`: integridade sem chave (SHA-256 do manifesto, `gpg --list-packets` para o destinatário, tamanhos); com `--verify-key <arquivo>` (chave informada na hora), descriptografa, restaura em container descartável (`--network none`, tmpfs, 512 MB) e compara contagens com o manifesto
   - SCN-BKP-03, SCN-BKP-04
   - Files: `scripts/evi-backup`, `tests/unit/test_backup.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_backup.py -q` e `./scripts/evi-backup --verify` num backup real
@@ -34,7 +34,7 @@
   - Files: `docs/operations.md`, `docs/security/threat-model.md`, `docs/security/findings.md`, `openspec/BACKLOG.md`, `Progress.md`
   - Verify: `./scripts/evi-security-scan`, `openspec validate --specs`
 
-- [ ] 3.3 Execução real: backup + verify no host, tempo e tamanho registrados; gates
+- [ ] 3.3 Execução real com chave GPG efêmera num diretório temporário (apagado ao final): backup + verify completo sobre o banco real, tempo e tamanho registrados; gates
   - SCN-BKP-03
   - Files: `openspec/BACKLOG.md`, `Progress.md`
   - Verify: `./scripts/evi-backup && ./scripts/evi-backup --verify`, `PYTHONPATH=agent python3 -m pytest tests/unit -q`, `./scripts/evi-test smoke`, `ruff check agent/ --select E,W,F --ignore E501`

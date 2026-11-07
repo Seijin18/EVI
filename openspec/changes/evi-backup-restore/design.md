@@ -52,3 +52,37 @@ Sem rota nova, sem porta, sem segredo novo no EVI; o script lê do `.env` só as
 
 ## Out of scope
 Sem container novo permanente (o do verify vive segundos, 256 MB, `--rm`); sem portas.
+
+## Sincronização com o ambiente (2026-11-07)
+
+Conferido contra o ambiente real; o texto acima vale com estas correções e decisões:
+
+- **Números**: `evidb` 144 MB (inclui as tabelas do Evolution — não existe banco `evolution`; `Message` ≈ 120 MB),
+  `windmill` 24 MB, `contact_memory` 1,8 MB, `EVI_WORKSPACE` 252 KB, `.env` ≈ 6 KB; 68 GB livres. O manifesto lista
+  as tabelas do agente (messages, pending_commitments, turn_log, wa_conversation_state, whatsapp_contacts,
+  wa_jid_alias, contact_policy, …) e, do Evolution, `"Message"`, `"Contact"`, `"Instance"`, `"Session"` (nomes
+  qualificados: `messages` e `"Message"` coexistem), com contagens.
+- **`pg_dump`**: `docker compose exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" <db>'` (a variável é
+  expandida dentro do container). `windmill` precisa de `pg_dumpall --globals-only` (papéis).
+- **Verificação sem chave privada na máquina (decisão)**: o `--verify` semanal confere **integridade**: SHA-256 do
+  manifesto, `gpg --list-packets` (cifrado para o destinatário esperado) e tamanhos plausíveis. A **restauração
+  completa** (descriptografar, restaurar em container descartável e comparar contagens) roda só quando o usuário
+  passa a chave privada na hora (`--verify-key <arquivo>`, mantida fora da máquina), e nos testes com chave
+  efêmera. Não existe `EVI_BACKUP_VERIFY_KEY` instalada: isso reabriria o risco que a cifra fecha.
+- **Container de restauração**: `--network none`, tmpfs, limite de memória **512 MB** com `shared_buffers`
+  reduzido (256 MB não cobre `evidb` restaurado); medir na execução real.
+- **Conteúdo**: entram `evidb`, `windmill`, globals, `data/contact_memory`, `EVI_WORKSPACE` e `.env`; ficam de fora
+  `watched_folders/`, `logs/`, `data/payload_shapes`, Qdrant/Neo4j e `data/backups/`. `whatsapp_contacts_pre_identity_*`
+  entra como qualquer outra tabela (é o rollback da migração e tem a mesma sensibilidade de `whatsapp_contacts`).
+- **Segundo destino**: a retenção 7+4 vale também lá; destino desmontado/ausente → aviso e `extra_ok=false` no
+  estado, sem falhar o backup local.
+- **Estado**: `~/.local/state/evi/backup.json` (diretório novo; o watchdog só lê). `.gitignore` não muda (`data/` já
+  cobre `data/backups/`).
+- **Alerta**: com o host desligado ou `make down` o watchdog não roda — lacuna aceita e documentada no runbook.
+- **Cópias antigas em texto puro** em `data/backups/` (cópias do `.env`, JSON de contatos) não são tocadas nem
+  entram no backup: pendência do usuário (cifrar ou apagar).
+- **Verify**: o script é de host e não há feature em `evi-test`; os Verify usam pytest e o próprio script (desvio
+  registrado da convenção de `evi-test <feature>`).
+- **Execução real (3.3)**: sem chave GPG do usuário no host, a execução real usa uma chave **efêmera** (GNUPGHOME
+  temporário, diretório temporário apagado ao final) apenas para provar o pipeline sobre o banco real e medir tempo
+  e tamanho; o backup de verdade, com o destinatário real, é pendência do usuário.
