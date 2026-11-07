@@ -146,3 +146,38 @@ sem achado novo; o único FAIL (`deps.audit`: certifi PYSEC-2026-4320, correçã
 - **F35 (baixo, corrigido):** `deps.audit` — `certifi` PYSEC-2026-4320; `agent/requirements.txt` → `certifi==2026.10.19`,
   imagem reconstruída. `pip-audit -r agent/requirements.txt`: nenhuma vulnerabilidade conhecida. O `pip-audit`
   do ambiente `.venv` (dev) ainda lista pacotes defasados (`langgraph-sdk`, `multidict`) que não estão no pin de produção.
+
+## Atualização de 2026-11-07 — `evi-contact-policy` (task 3.2)
+
+Revisão leve da superfície nova (modelo de ameaças §9). Sem rota, porta, segredo, escopo OAuth ou container
+novos; nenhuma tool de política exposta ao LLM. Achados:
+
+- **F36 (baixo, corrigido):** `messaging/factory.get_messaging().send_text` não passava pela guarda de
+  envio de política. Corrigido: `EvolutionClient.send_text` (`agent/messaging/evolution.py`) aplica
+  `contact_policy.send_allowed` (controle sempre permitido; falha de política fecha; `policy_send_blocked`;
+  log só com hash curto); `send_whatsapp_text` mantém a checagem (defesa em profundidade). Testes em
+  `tests/unit/test_evolution_client.py`.
+- **F37 (baixo, aceito):** o purge não cobre `messages`, `turn_log`, `session_tool_snapshots`, `briefing_log`,
+  lembretes/tarefas já criados, Qdrant/RAG, `EVI_WORKSPACE/memory`, o cache do resumo (expira), mensagens ainda
+  retidas pela Evolution (backfill ao vivo após "volta a ler" pode trazê-las de volta) e uma janela estreita de
+  corrida com webhook em voo; purgar grupo sem linha de política não grava `purged_at`. Declarado no design.
+- **F38 (info, aceito):** sem banco e sem linha conhecida do JID, o portão falha fechado e a mensagem é
+  perdida (a Evolution não reentrega). Decisão de design: privacidade acima de uma mensagem perdida.
+- **F39 (info, aceito):** "para de ler X" falado (voz) vai ao LLM, que não tem tool de política: falso
+  negativo, não é furo (o usuário precisa usar o comando de texto).
+- **F40 (info, nota):** política e cache de 60 s vivem em memória por processo; o Dockerfile roda um único
+  worker `uvicorn`. Com vários workers, o snapshot/cache poderia divergir por até o TTL.
+
+- **F41 (info, falso positivo — tratado):** `ruff.blocking` S608 em `agent/db.py:2359` (`set_contact_policy`):
+  o f-string só interpola `conflict`, constante escolhida em código; valores parametrizados (`%s`). Tratado
+  com `# noqa: S608` com motivo, como em F23; SQL inalterado.
+- **deps.audit (corrigido):** `agent/requirements.txt` → `langgraph-sdk==0.4.6` (CVE-2026-118667, antes 0.4.4)
+  e `pyasn1==0.6.5` (4 CVEs, antes 0.6.4). Resolução validada com `pip install --dry-run` em venv descartável;
+  imagem reconstruída no deploy.
+
+`./scripts/evi-security-scan` (2026-11-07): PASS=12 WARN=1 FAIL=2. FAIL `ruff.blocking` = F41 (do change,
+falso positivo). FAIL `deps.audit` = `langgraph-sdk` 0.4.4 (CVE-2026-118667, fix 0.4.6) e `pyasn1` 0.6.4
+(4 CVEs, fix 0.6.5): pins de `agent/requirements.txt` já existentes, não causados pelo change; bump à parte.
+Nenhum achado de binds, segredos, permissões, git ou rotas.
+
+Re-execução após as correções: `./scripts/evi-security-scan` PASS=14 WARN=1 FAIL=0.

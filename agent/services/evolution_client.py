@@ -5,14 +5,12 @@ from __future__ import annotations
 import hashlib
 import logging
 
-from messaging.evolution import EvolutionClient as _EvolutionClient, reply_prefix
+from messaging.evolution import POLICY_SEND_BLOCKED, EvolutionClient as _EvolutionClient, reply_prefix
 from services.send_result import SendResult
 
 logger = logging.getLogger(__name__)
 
 _client = _EvolutionClient()
-
-POLICY_SEND_BLOCKED = "policy_send_blocked"  # SendResult.reason: contact_policy.send is off
 
 
 def is_evi_bot_message(text: str) -> bool:

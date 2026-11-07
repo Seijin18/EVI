@@ -60,7 +60,7 @@ Na primeira conexão a Evolution pode enviar **muitas** mensagens antigas. Duas 
 
 **Evolution (fonte)** — `./scripts/setup-evolution.sh` define:
 - `syncFullHistory: false` — não baixar histórico completo
-- `groupsIgnore: true` — ignorar grupos na instância
+- `groupsIgnore: false` — sempre; a Evolution entrega todos os grupos e o portão de ingestão do EVI (`contact_policy`) descarta os não liberados
 - Webhook só com evento `MESSAGES_UPSERT`
 
 **EVI (webhook)** — variáveis no `.env`:
@@ -70,7 +70,7 @@ Na primeira conexão a Evolution pode enviar **muitas** mensagens antigas. Duas 
 | `EVI_WHATSAPP_MAX_PER_WEBHOOK` | 10 | No máximo N mensagens **mais recentes** por payload |
 | `EVI_WHATSAPP_MAX_AGE_HOURS` | 24 | Ignora mensagens mais antigas que X horas |
 | `EVI_WHATSAPP_INCOMING_ONLY` | true | Ignora mensagens enviadas por você (`fromMe`) |
-| `EVI_WHATSAPP_SKIP_GROUPS` | true | Ignora chats `@g.us` |
+| `EVI_WHATSAPP_SKIP_GROUPS` | true | Legado: a política por contato/grupo decide (false = todos os grupos liberados) |
 | `EVI_WHATSAPP_DEDUPE_IDS` | true | Não reprocessa o mesmo `message id` |
 
 O log inclui `"step": "filter"` com contadores (`received`, `kept`, `skipped_old`, etc.).
@@ -79,12 +79,16 @@ IDs já vistos ficam em `logs/evolution_seen_ids.json`. Para reprocessar tudo: a
 
 Depois de mudar filtros: `docker compose up -d agent-api` e opcionalmente `./scripts/setup-evolution.sh` (sem `--reset`) para atualizar settings na Evolution.
 
-## Grupo whitelist (ingest de compromissos)
+## Política por contato e grupo
 
-1. No WhatsApp, abra o grupo e copie o JID de `logs/evolution_webhook.jsonl` (`sender` em linhas `filtered_out` com `reason: group`) ou use o Manager.
-2. Defina no `.env`: `EVI_WHATSAPP_GROUP_WHITELIST=120363012345678901@g.us`
-3. Rode `./scripts/setup-evolution.sh` (define `groupsIgnore=false` quando whitelist não vazia).
-4. `docker compose up -d agent-api`
+Cada contato/grupo tem uma política (`contact_policy`) aplicada no portão de ingestão do webhook, antes de qualquer I/O pesado.
+
+- **Padrão:** contato lê e pode receber mensagens da EVI; grupo não (nem leitura nem envio) até ser liberado.
+- **Comandos:** `libera o grupo X`, `bloqueia o grupo X`, `/privacidade` (Telegram) para consultar/alterar.
+- **Semente:** `EVI_WHATSAPP_GROUP_WHITELIST` (JIDs `@g.us`) só define os grupos que começam liberados para leitura (não para envio). Depois, a política guardada manda.
+- **Evolution:** `setup-evolution.sh` sempre define `groupsIgnore=false`, para que grupos liberados depois por comando cheguem sem reconfigurar a Evolution. Isso aumenta o volume de webhooks; os de grupos não liberados são descartados antes de qualquer I/O pesado.
+- **Reaplicar:** rode `./scripts/setup-evolution.sh` (sem `--reset`) uma vez para atualizar a instância existente; depois `docker compose up -d agent-api`.
+- **Nota (não implementado):** para voltar a ligar `groupsIgnore`, basta editar `GROUPS_IGNORE` no script para `true` (e `GROUPS_IGNORE_PY` para `True`) e reexecutá-lo; grupos liberados deixariam de chegar.
 
 ## Canal de controle EVI (chat + digest)
 

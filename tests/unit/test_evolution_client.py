@@ -26,6 +26,9 @@ def _env(monkeypatch):
     monkeypatch.setenv("EVOLUTION_INSTANCE_NAME", "evi")
     monkeypatch.setenv("EVOLUTION_API_KEY", "k")
     monkeypatch.delenv("EVI_SEND_RETRY_ATTEMPTS", raising=False)
+    from services import contact_policy
+
+    monkeypatch.setattr(contact_policy, "send_allowed", lambda _j: True)
 
 
 class _Resp:
@@ -239,3 +242,35 @@ def test_send_guard_log_has_no_text(monkeypatch, caplog):
     assert "policy_send_blocked" in caplog.text
     assert "TEXTO-SECRETO-123" not in caplog.text
     assert "5511999" not in caplog.text
+
+
+# --- provider-level send guard (F36) ----------------------------------------
+
+
+def test_provider_send_blocked_makes_no_request(monkeypatch):
+    from services import contact_policy
+
+    monkeypatch.setattr(contact_policy, "send_allowed", lambda _j: False)
+    calls = _urlopen(monkeypatch, [_Resp()])
+    out = EvolutionClient().send_text("120363@g.us", "segredo")
+    assert not out and out.reason == "policy_send_blocked"
+    assert calls["n"] == 0
+
+
+def test_provider_send_allowed_passes(monkeypatch):
+    calls = _urlopen(monkeypatch, [_Resp()])
+    assert EvolutionClient().send_text("5511999@s.whatsapp.net", "oi")
+    assert calls["n"] == 1
+
+
+def test_provider_send_policy_error_fails_closed(monkeypatch):
+    from services import contact_policy
+
+    def boom(_j):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(contact_policy, "send_allowed", boom)
+    calls = _urlopen(monkeypatch, [_Resp()])
+    out = EvolutionClient().send_text("5511999@s.whatsapp.net", "oi")
+    assert not out and out.reason == "policy_send_blocked"
+    assert calls["n"] == 0

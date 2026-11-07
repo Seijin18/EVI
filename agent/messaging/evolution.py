@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import os
 import re
 import urllib.request
@@ -14,6 +16,10 @@ from services.send_result import (
     SendResult,
     post_with_retry,
 )
+
+logger = logging.getLogger(__name__)
+
+POLICY_SEND_BLOCKED = "policy_send_blocked"  # SendResult.reason: contact_policy.send is off
 
 MEDIA_MAX_BYTES = 20 * 1024 * 1024
 
@@ -154,6 +160,18 @@ class EvolutionClient:
 
         Same contract as the Telegram sender — see services/send_result.py.
         """
+        # Provider-level send guard (defense in depth with send_whatsapp_text):
+        # control chat always allowed; any policy failure closes the gate.
+        try:
+            from services.contact_policy import send_allowed
+
+            allowed = bool(send_allowed(jid))
+        except Exception:  # noqa: BLE001 - fail closed
+            allowed = False
+        if not allowed:
+            tag = hashlib.sha256((jid or "").encode()).hexdigest()[:8]
+            logger.warning("whatsapp send blocked reason=%s jid=%s", POLICY_SEND_BLOCKED, tag)
+            return SendResult.fail(POLICY_SEND_BLOCKED, detail="contact policy: send off")
         base, instance, api_key = self._config()
         if not base or not instance or not jid:
             missing = "EVOLUTION_SERVER_URL" if not base else (

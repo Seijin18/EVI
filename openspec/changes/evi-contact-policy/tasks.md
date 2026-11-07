@@ -34,12 +34,12 @@
 
 ## 3. Operação, segurança e simulação
 
-- [ ] 3.1 `setup-evolution.sh` com `groupsIgnore=false` sempre; `.env.example` (whitelist = semente) e `docs/evolution.md`
+- [x] 3.1 `setup-evolution.sh` com `groupsIgnore=false` sempre; `.env.example` (whitelist = semente) e `docs/evolution.md`
   - SCN-POL-02
   - Files: `scripts/setup-evolution.sh`, `.env.example`, `docs/evolution.md`
   - Verify: `bash -n scripts/setup-evolution.sh` e `grep -n "groupsIgnore" scripts/setup-evolution.sh`
 
-- [ ] 3.2 Revisão leve de segurança (nova superfície: comandos de política e exclusão de dados): threat model, scan, achados
+- [x] 3.2 Revisão leve de segurança (nova superfície: comandos de política e exclusão de dados): threat model, scan, achados
   - SCN-POL-06
   - Files: `docs/security/threat-model.md`, `docs/security/findings.md`
   - Verify: `./scripts/evi-security-scan`

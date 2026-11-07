@@ -23,13 +23,11 @@ KEY="${EVOLUTION_API_KEY:?set EVOLUTION_API_KEY in .env (scripts/evi-rotate-secr
 INSTANCE="${EVOLUTION_INSTANCE_NAME:-evi}"
 WEBHOOK_URL="${EVOLUTION_WEBHOOK_URL:-http://agent-api:8000/webhooks/evolution}"
 EVI_KEY="${EVI_API_KEY:-}"
-# Whitelist needs group webhooks from Evolution (agent filter drops non-listed groups).
-GROUPS_IGNORE=true
-GROUPS_IGNORE_PY=True
-if [ -n "${EVI_WHATSAPP_GROUP_WHITELIST:-}" ]; then
-  GROUPS_IGNORE=false
-  GROUPS_IGNORE_PY=False
-fi
+# Always deliver group webhooks: the EVI ingestion gate (contact_policy) drops
+# groups that are not released, so groups released later by command arrive
+# without reconfiguring Evolution.
+GROUPS_IGNORE=false
+GROUPS_IGNORE_PY=False
 
 api() {
   curl -sS -H "apikey: ${KEY}" -H "Content-Type: application/json" "$@"

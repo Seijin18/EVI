@@ -279,6 +279,9 @@ def test_real_evolution_client_against_fake(live_server, monkeypatch):
     monkeypatch.setenv("EVOLUTION_SERVER_URL", live_server)
     monkeypatch.setenv("EVOLUTION_INSTANCE_NAME", "sim")
     monkeypatch.setenv("EVOLUTION_API_KEY", "")
+    from services import contact_policy
+
+    monkeypatch.setattr(contact_policy, "send_allowed", lambda _j: True)
     assert EvolutionClient().send_text("5511900000000@s.whatsapp.net", "oi")
     import json
     import urllib.request

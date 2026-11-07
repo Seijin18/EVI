@@ -45,7 +45,7 @@ langchain-text-splitters==1.1.2
 langgraph==1.2.11
 langgraph-checkpoint==4.2.0
 langgraph-prebuilt==1.1.0
-langgraph-sdk==0.4.4
+langgraph-sdk==0.4.6
 langsmith==0.10.18
 multidict==6.9.1
 neo4j==6.2.0
@@ -60,7 +60,7 @@ prometheus_client==0.26.0
 propcache==0.5.2
 protobuf==7.35.1
 psycopg2-binary==2.9.12
-pyasn1==0.6.4
+pyasn1==0.6.5
 pyasn1_modules==0.4.2
 pycparser==3.0
 pydantic==2.13.4

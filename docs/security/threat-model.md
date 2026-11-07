@@ -146,6 +146,46 @@ Revisão leve (registrar no change e atualizar §2/§5) sempre que um change:
 - passar a gravar nova categoria de dado de terceiros em disco ou log;
 - adicionar container/imagem ou integração OAuth com escopo novo.
 
+## 9. Política de contatos (`evi-contact-policy`)
+
+Revisão leve (task 3.2, 2026-11-07) da superfície nova: comandos de política no Telegram, callbacks
+`p1:`, guarda de envio (`send_whatsapp_text`), portão de ingestão no webhook e exclusão de dados (purge).
+Achados em [`findings.md`](findings.md) (F36–F41).
+
+**Ativos.** (1) Dados de contatos bloqueados (timeline, perfil, resumos, estado de conversa) — a política
+existe para que eles deixem de ser lidos, gravados e enviados; (2) a própria política (`contact_policy`):
+alterá-la sem o usuário reabre a leitura/envio ou, ao contrário, silencia contatos.
+
+**Atacantes.**
+
+| Atacante | Vetor |
+|---|---|
+| Terceiro que controla nome de contato/grupo | Nome (pushName/assunto) com texto de instrução ou marcador para induzir o usuário/LLM a confirmar outro alvo |
+| Mensagem encaminhada | Texto de terceiro que parece comando ("para de ler X") chegando pelo chat de controle |
+| Conteúdo externo no LLM | E-mail/mensagem/RAG com prompt injection tentando mudar política ou disparar purge |
+| Outro membro de grupo permitido | Fala no grupo permitido; não pode comandar política nem ler o que está bloqueado |
+
+**Fronteiras.** Webhook da Evolution (portão de ingestão) · callback do Telegram (`p1:`) ·
+`send_whatsapp_text` (guarda de envio) · purge (banco + diretórios do contato).
+
+**Mitigações implementadas.**
+
+- **Origem do turno**: comandos de política só vêm de texto do próprio usuário, não encaminhado, no chat
+  de controle; nenhuma tool de política é exposta ao LLM (conteúdo externo não alcança a escrita).
+- **Callback `p1:`**: exige chat **e** usuário permitidos; o id é de uso único com TTL; a confirmação mostra
+  nome sanitizado **e** número (o alvo é resolvido em código, não pelo LLM nem pelo nome).
+- **Purge**: só após segunda confirmação e enquanto o bloqueio vale (recusado se a leitura voltou entre os
+  toques; recusa JID de controle, inclusive por alias); caminho montado com `sanitize_jid` por alias,
+  diretório real, não symlink, dentro da raiz resolvida; falha parcial é reportada, nunca "apaguei" liso.
+- **Falha fecha**: sem banco, usa a última linha conhecida; sem linha alguma, bloqueia (exceto controle).
+  Consulta pela identidade `@lid` e canônica vale a mais restritiva.
+- **Guarda de envio**: `send_whatsapp_text` devolve `SendResult` de falha (`policy_send_blocked`); o JID
+  de controle passa sempre. Leituras derivadas e replay/backfill respeitam a política e `purged_at`.
+- **Trace sem texto**: o trace da política registra só o `sender_hash` (HMAC com chave local do JID).
+
+**Riscos residuais**: F36 (caminho `messaging.factory` sem guarda), F37 (limites do purge), F38 (fail-closed
+perde mensagens), F39 (voz), F40 (política em memória por processo).
+
 ## Hipóteses da revisão (2.3) — resultados
 
 Validadas em 2026-10-13 (task 2.3); evidência detalhada em [`findings.md`](findings.md).

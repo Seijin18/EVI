@@ -2356,7 +2356,7 @@ def upsert_contact_policy(
     with _conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "INSERT INTO contact_policy (jid, kind, ingest, send, label, updated_by) "
+                "INSERT INTO contact_policy (jid, kind, ingest, send, label, updated_by) "  # noqa: S608 — `conflict` is one of two literal fragments chosen in code; values are bound via %s
                 f"VALUES (%s, %s, %s, %s, %s, %s) {conflict}",
                 (jid, kind, ingest, send, label, updated_by),
             )
