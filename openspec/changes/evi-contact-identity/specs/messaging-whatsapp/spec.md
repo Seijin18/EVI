@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Contacts have a validated, unique phone identity
-The contact registry SHALL classify every JID as `person`, `group`, `lid` or `other` and SHALL store, for each `person`, a validated `phone_e164` normalized with the Brazilian ninth-digit rule. Two `person` rows SHALL NOT share a `phone_e164`; an attempt to create one SHALL be reported as a duplicate candidate and SHALL NOT create a second contact. A group row SHALL NOT hold a phone number nor a person's display name. Merging two contacts SHALL require explicit user confirmation and SHALL keep the discarded JID as an alias.
+The contact registry SHALL classify every JID as `person`, `group`, `lid` or `other` and SHALL store, for each `person`, a validated `phone_e164` normalized with the Brazilian ninth-digit rule. Two `person` rows SHALL NOT share a `phone_e164`; an attempt to create one SHALL record the new row as a duplicate candidate of the existing contact (no `phone_e164` on the new row) and SHALL NOT create a second contact with the same number. A group row SHALL NOT hold a phone number nor a person's display name. Merging two contacts SHALL require explicit user confirmation and SHALL keep the discarded JID as an alias.
 
 #### Scenario: SCN-CID-01
 - **GIVEN** the inputs "(12) 99230-0986", "+55 12 992300986" and "5512992300986"
@@ -38,5 +38,5 @@ A contact lookup by name SHALL compare names without accents or case, SHALL retu
 
 #### Scenario: SCN-CID-07
 - **GIVEN** two contacts with the same `phone_e164`
-- **WHEN** the user sends `/contatos duplicados` and then confirms with "sim"
-- **THEN** they are merged into one, the discarded JID is kept as an alias, and no merge happens without the "sim"
+- **WHEN** the user sends `/contatos duplicados`, picks the pair and taps ✅ on the confirmation
+- **THEN** they are merged into one, the discarded JID is kept as an alias, the stricter contact policy prevails, and nothing is merged without the ✅

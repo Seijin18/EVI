@@ -37,9 +37,9 @@ Specs: `messaging-whatsapp`. Sem container novo; **sem LLM**.
 
 ## Ordem
 
-Depois de `evi-contact-policy` (ativo): ambos mexem em `whatsapp_contacts`/`db.py`, e a política precisa do
-JID canônico e do tipo (`kind`) que este change estabelece — implementar este logo após, ou antes se o
-usuário preferir inverter a ordem (a política passaria a usar `kind` em vez de reconhecer `@g.us` por sufixo).
+`evi-contact-policy` já está arquivado e implementado (07/11). Este change reutiliza o JID canônico, o
+mecanismo de confirmação `p1:` e a regra "o mais restritivo vence" da política, e **substitui** o
+`_number_jids` da política pelo validador de telefone (uma só fonte de verdade).
 
 ## Validação em uso real
 
