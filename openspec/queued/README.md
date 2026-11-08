@@ -15,9 +15,10 @@ openspec validate <slug> --strict
 Antes de ativar, releia o `design.md`: o código pode ter mudado desde a proposta
 (em especial, paths citados em `Files:`).
 
-Ordem (06/11, por relevância e consumo de LLM; dependências respeitadas): [`BACKLOG.md`](../BACKLOG.md) → "Fila atual" (#62–#68).
+Ordem (06/11, por relevância e consumo de LLM; dependências respeitadas): [`BACKLOG.md`](../BACKLOG.md) → "Fila atual" (#62–#68; `evi-study-manage` é o #79, inserido antes do #68).
 
 | Change | Por que está aqui |
 |---|---|
 | `evi-capability-gaps` | Depois de `evi-study-calendar`; ~0 LLM |
-| `evi-approval-inbox` | Depois de `evi-capability-gaps`: migra as confirmações criadas pelos três anteriores |
+| `evi-study-manage` | #79, depois de `evi-capability-gaps` e **antes** de `evi-approval-inbox` (que migra as confirmações `s1:`); 0 LLM |
+| `evi-approval-inbox` | Depois de `evi-study-manage`: migra as confirmações criadas pelos anteriores (`p1:`, `s1:`, lacunas) |

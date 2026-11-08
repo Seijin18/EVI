@@ -321,6 +321,10 @@ Perplexity: "toda sexta 18h, resuma meus e-mails da semana".
 Change: [`evi-extraction-precision`](../changes/archive/2026-10-20-evi-extraction-precision/proposal.md).
 As-built: dívida de resposta ignora acenos ("Boa" logo após fala do usuário, vocabulário v3) e só consulta o juiz LLM (`DEBT`, OpenRouter ZDR) em mensagens ambíguas, com veredito guardado por mensagem e falha segura (sem veredito = continua dívida); o item mostra a última fala do usuário. Tarefas por regex **sem data** passam pelo juiz `TASK` (`needs_eval`, ≤ 6 tentativas, fallback 48 h). Reações 👍/👎 (`message_reaction`) em mensagem do briefing ou de resposta do chat viram feedback. `llm-eval debt` 100 % (28), `llm-eval task` 97–100 % (32).
 
+### Etapa 45 — Gerir a grade de estudos — `evi-study-manage` — Proposto (#79, [`queued/`](../queued/evi-study-manage/proposal.md))
+
+Executar **antes** do `evi-approval-inbox` (#68), que migra as confirmações `s1:`. Comandos determinísticos só do dono, sem LLM: `/grade` (publicados/rascunhos/removidos por disciplina), `/grade <disciplina>` (lista paginada), `/grade publicar` (rascunhos órfãos), `/grade apagar <disciplina> [dd/mm]` e `/grade sem aula <disciplina> <dd/mm>` (pergunta 🗑 Apagar da agenda / ↩ Manter, só `event_id` próprio, ≤ 40 por toque, marcador `sem_aula` manual respeitado no reimport), `/grade descartar rascunhos` (só local).
+
 ### Etapa 44 — Calendário de estudos — `evi-study-calendar` — **Done** (2026-11-07)
 
 Change: [`evi-study-calendar`](../changes/archive/2026-11-07-evi-study-calendar/proposal.md).
