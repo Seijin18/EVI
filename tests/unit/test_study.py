@@ -285,10 +285,19 @@ class FakeIntegration:
                            "event_id": payload["event_id"]})
 
 
+class _FrozenDatetime(datetime):
+    """`datetime` whose `now()` is NOW, so the November 2026 fixtures never fall in the past."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return NOW.astimezone(tz) if tz else NOW.replace(tzinfo=None)
+
+
 @pytest.fixture
 def env(monkeypatch):
     monkeypatch.setenv("EVI_STUDY_CALENDAR_ID", CAL)
     monkeypatch.setenv("EVI_TIMEZONE", "America/Sao_Paulo")
+    monkeypatch.setattr(study, "datetime", _FrozenDatetime)
     return FakeDb(), FakeIntegration()
 
 

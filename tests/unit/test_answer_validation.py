@@ -43,7 +43,9 @@ def test_scn_val_02_action_without_write_tool_is_flagged_reply_unchanged():
     assert _kinds("Pronto, agendei o dentista para sexta") == ["action_without_tool"]
 
 
-def test_scn_val_03_unsourced_date_flagged_and_only_kind_stored():
+def test_scn_val_03_unsourced_date_flagged_and_only_kind_stored(monkeypatch):
+    # validate_turn anchors on the real clock; pin it so 23/11 stays outside the window.
+    monkeypatch.setattr("tools.calendar_time.now_local", lambda: NOW)
     reply = "Seu dentista é em 23/11."
     assert _kinds(reply) == ["unsourced_date"]
     out = av.validate_turn(reply, "quando?", _collector(), channel="api", is_test=False)
