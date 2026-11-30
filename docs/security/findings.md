@@ -246,3 +246,22 @@ Revisão leve (modelo de ameaças §13). Novos achados:
 - **F60 (info, ação do usuário):** o deploy dos scripts Windmill e a criação da agenda "Estudos" dependem do usuário.
 
 Resumo: +4 baixo (F54–F56 e F57 contado como baixo), +3 info (F58–F60); as linhas da tabela acima não foram recontadas.
+
+## Atualização de 2026-11-30 — evi-notify-endpoint (task 2.1)
+
+Revisão leve (modelo de ameaças §14). Nova rota `POST /notify`, sem LLM, só para o chat do usuário. Novos achados:
+
+- **F61 (baixo, aceito):** quem tem a `EVI_API_KEY` pode mandar avisos ao usuário e trocar o `source` para contornar
+  o limite por origem. Aceito: a mesma chave já dá `/run-task` (qualquer tool); destino fixo, texto cru, ≤ 1000
+  caracteres, sem LLM.
+- **F62 (info):** a `EVI_API_KEY` passa a ser lida também pelo `notify.py` do orquestrador (no host, mesmo usuário
+  que já lê o `.env`). Rotação da chave (`scripts/evi-rotate-secrets`) continua valendo sem mudança no cliente.
+- **F63 (info):** o limite por origem é em memória e zera no restart do `agent-api`. Aceito para um limite contra
+  laço acidental.
+
+- **F64 (info, ambiente):** desde 2026-11-30 a stack roda no Windows (Docker Desktop + WSL2). Pelos binds do NTFS,
+  `.env`, `data/` e `logs/` aparecem como `777` dentro dos containers, e o scan marca `perms.*` como FAIL. A proteção
+  real passa a ser a ACL do Windows (pasta do usuário); o scan não sabe ler ACL do Windows. Postgres e Qdrant ficam
+  em volumes do Docker (override local), não em bind.
+
+Resumo: +1 baixo (F61), +3 info (F62–F64); as linhas da tabela acima não foram recontadas.

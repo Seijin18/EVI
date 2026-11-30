@@ -28,6 +28,7 @@ PROTECTED = [
     ("post", "/reset", {}),
     ("post", "/note", {"title": "t", "content": "c"}),
     ("post", "/insight", {}),
+    ("post", "/notify", {"text": "oi", "source": "teste"}),
     ("post", "/chat", {"message": "hi"}),
     ("post", "/run-task", {"task": "nope", "params": {}}),
     ("post", "/jobs/daily-summary", {}),

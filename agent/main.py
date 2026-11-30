@@ -205,6 +205,11 @@ class ResetRequest(BaseModel):
     session_id: Optional[str] = None
 
 
+class NotifyRequest(BaseModel):
+    text: str
+    source: str = "externo"
+
+
 class TelegramUpdate(BaseModel):
     message: Optional[Dict[str, Any]] = None
     callback_query: Optional[Dict[str, Any]] = None  # briefing buttons
@@ -508,6 +513,28 @@ def generate_insight(request: InsightRequest, _: None = Depends(verify_api_key))
         return {"path": path, "status": "created"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/notify")
+def notify(request: NotifyRequest, _: None = Depends(verify_api_key)):
+    """A local tool (e.g. the day orchestrator) asks the EVI to tell the user something.
+
+    No LLM and no chat turn: the text goes to the user's Telegram as-is (SCN-NOTIFY-01..04).
+    """
+    from fastapi.responses import JSONResponse
+
+    from services.external_notify import MAX_TEXT, clean_text, notify_user, valid_source
+
+    if not valid_source(request.source):
+        raise HTTPException(status_code=422, detail="source must match [a-z0-9][a-z0-9-]{0,31}")
+    text = clean_text(request.text)
+    if not text:
+        raise HTTPException(status_code=422, detail=f"text must have 1-{MAX_TEXT} characters")
+    outcome = notify_user(request.source, text)
+    body = {"delivered": outcome.delivered, "message_id": outcome.message_id}
+    if outcome.reason:
+        body["reason"] = outcome.reason
+    return JSONResponse(status_code=outcome.status, content=body)
 
 
 @app.post("/webhooks/telegram")

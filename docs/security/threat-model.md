@@ -301,6 +301,37 @@ com instruções ao LLM; nome de arquivo malicioso; quem tenta forjar um callbac
 - Dependências novas: pillow, lxml, python-docx, python-pptx (F58).
 - Escopo OAuth `calendar.events` (F57); deploy dos scripts e criação da agenda dependem do usuário (F60).
 
+## 14. Avisos de ferramentas locais (evi-notify-endpoint)
+
+Revisão leve (task 2.1, 2026-11-30). Nova rota `POST /notify` no `agent-api`: ferramentas locais (o orquestrador
+do dia, o monitor de estabilidade do PC) pedem à EVI um aviso no Telegram do usuário. Sem porta nem container
+novo. Achados F61–F63 em [`findings.md`](findings.md).
+
+**Ativos.** A atenção do usuário (o celular); o chat do Telegram; a `EVI_API_KEY`.
+
+**Atacantes.** Processo no host ou na rede Docker com a `EVI_API_KEY`; cliente local com defeito em laço; texto de
+aviso que cita terceiros (nome de cliente, título de tarefa) e poderia vazar para logs.
+
+**Fronteiras.** Host → `127.0.0.1:8002` (ou rede Docker `agent-api:8000`) → `send_telegram_message` → API do Telegram.
+
+**Controles implementados.**
+
+- `verify_api_key` como em todas as rotas não públicas (comparação em tempo constante).
+- Sem LLM, sem turno, sem `session_memory`/`turn_log`/prompt: o texto não pode instruir a EVI.
+- Destino fixo: só `TELEGRAM_CHAT_ID`. O chamador não escolhe o chat nem o canal.
+- Sem `parse_mode` (texto cru) e sem teclado: o chamador não injeta HTML nem botões. Marcadores `«externo:…»`
+  continuam removidos por `send_telegram_message`.
+- `text` ≤ 1000 caracteres; `source` como slug curto (sem quebra de linha nem formatação no cabeçalho).
+- Limite por `source` (padrão 20/h) contra laço acidental; tentativas que falham no Telegram contam.
+- `notify.jsonl` registra origem, tamanho e resultado, nunca o texto.
+
+**Riscos residuais.**
+
+- Quem tem a chave pode mandar avisos ao usuário (com `source` arbitrário, contornando o limite). É poder
+  menor que o de `/run-task`, que já executa qualquer tool com a mesma chave (F61).
+- A chave passa a ser lida por mais um cliente no host (`notify.py` do orquestrador, que lê o `.env`) (F62).
+- O limite é em memória e zera quando o processo reinicia (F63).
+
 ## Hipóteses da revisão (2.3) — resultados
 
 Validadas em 2026-10-13 (task 2.3); evidência detalhada em [`findings.md`](findings.md).

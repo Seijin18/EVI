@@ -104,6 +104,7 @@ porquês em [`openspec/specs/roadmap.md`](openspec/specs/roadmap.md).
 | Contrato estruturado de tools (`ToolResult`) | `test_tool_result.py` · SCN-TOOL-01/02 |
 | Import de agenda vCard | `test_vcard_import.py` · `data-long-memory` |
 | Calendário de estudos (grade CSV, agenda "Estudos", material pelo Telegram, 📚 no briefing, `/estudos`) | `tests/unit/test_study*.py` · SIM-STUDY-01/02 · `tools-productivity` |
+| Avisos de ferramentas locais (`POST /notify`, limite por origem, log sem texto) | `test_external_notify.py` · SCN-NOTIFY-01..04 · `agent-api` |
 
 ### Planejado (roadmap reordenado em 10 Out 2026)
 
@@ -153,6 +154,7 @@ Legenda: **Done** · **—** (não iniciado / deferido)
 | **23** | **Injeção (restante)** | **Done** | `evi-prompt-injection-model` — confirmação de exclusão, allowlist por origem, chat do Telegram restrito |
 | **38** | **Custo de LLM nos testes** | **Done** | `evi-test-llm-budget` — `evi-sim --llm fill` (LLM real só no que mudou; gate `critical` ×3 de ~100 chamadas/580k tokens para 0 sem mudança de prompt), cache do `llm-eval` |
 | **44** | **Calendário de estudos** | **Done** | `evi-study-calendar` (07 Nov 2026) — grade CSV pelo Telegram (`/grade`, `/grade modelo`) publicada na agenda secundária "Estudos" (`EVI_STUDY_CALENDAR_ID`) só com confirmação; scripts Windmill `update_event`/`delete_event`; material por documento/foto associado à aula e indexado no RAG (PDF/DOCX/PPTX em subprocesso limitado; `sem_indice` reindexável); 📚 Estudos no briefing, lembretes de prova/entrega e `/estudos`; material no backup cifrado; sem LLM; SIM-STUDY-01/02; F54–F60 |
+| **45** | **Avisos de ferramentas locais** | **Done** | `evi-notify-endpoint` (30 Nov 2026) — `POST /notify` autenticado para o orquestrador do dia e as ferramentas do PC avisarem pelo Telegram (`🔔 <origem>`), sem LLM nem memória; limite por origem com 429; `notify.jsonl` sem o texto; F61–F64 |
 | **43** | **Validação das respostas** | **Done** | `evi-answer-validation` (07 Nov 2026) — verificador determinístico em shadow (ação sem tool de escrita, datas/números sem fonte; só o tipo gravado), `rewrite` desligado, juiz amostral opt-in (OpenRouter ZDR, só abaixo de 50 % do teto, fora do caminho da resposta), Wilson/κ/planilha cega nas avaliações, `llm-eval answer` 26/26, seção no relatório semanal; F49–F53 |
 | **42** | **Backup e restauração** | **Done** | `evi-backup-restore` (07 Nov 2026) — `scripts/evi-backup` (dumps + tars cifrados com GPG, manifesto SHA-256 com contagens antes/depois, retenção 7+4, segundo destino, trava e timeouts); `--verify` (integridade) e `--verify --verify-key` (restauração em container descartável sem rede); timers de usuário; alerta do watchdog; F13 fechado. **Ativação depende do usuário** (chave GPG + timers) |
 | **41** | **Busca na conversa** | **Done** | `evi-conversation-search` (07 Nov 2026) — `search_whatsapp_conversation` (timeline local, acento-insensível, só no corpo, contexto ±1, N de M), resolução `local_only`, política de leitura antes de ler (fail-closed), texto de terceiros delimitado; seção no relatório semanal; F42–F44 |
