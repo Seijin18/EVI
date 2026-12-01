@@ -2,7 +2,7 @@
 ## Estado
 - Change atual: — (rodada concluída em 2026-12-01)
 - Ordem: evi-whatsapp-isolation (#81). Os demais propostos (#67, #79, #68) continuam na fila, fora desta rodada: o pedido do usuário foi executar as tarefas do #81.
-- Concluídos: evi-whatsapp-isolation (arquivado 2026-12-01, commits 13f43de..archive)
+- Concluídos: evi-whatsapp-isolation (arquivado 2026-12-01, commits 13f43de..a4892cb; deploy do agent-api em 2026-12-01)
 - Gates no fechamento: 2494 unit passed / 196 skipped, ruff E/W/F e S/B nos arquivos novos, smoke 15/15, `openspec validate --specs` 10/10, security-scan sem FAIL novo (só `perms.env`, F64).
 - Linha de base: suíte unitária verde em 2026-11-30 (2471 passed, 196 skipped) depois de e36e692; ambiente Windows (Docker Desktop), testes na imagem `evi-dev` com `--network none`.
 ## Decisões tomadas sem o usuário
