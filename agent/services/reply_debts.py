@@ -273,11 +273,14 @@ def list_debts(
 
 
 def _contact_name(jid: str, effective_label) -> str:
+    """Readable name, sanitized: without a saved name it is the sender's own pushName (SCN-ISO-01)."""
+    from services.contact_knowledge import sanitize_contact_name
+
     fallback = jid.split("@", 1)[0]
     try:
         import db
 
-        return effective_label(db.get_whatsapp_contact(jid), fallback=fallback)
+        return sanitize_contact_name(effective_label(db.get_whatsapp_contact(jid), fallback=fallback))
     except Exception as exc:  # noqa: BLE001
         soft_fail("reply_debts.contact_name", exc)
         return fallback

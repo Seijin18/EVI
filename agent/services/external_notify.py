@@ -76,6 +76,11 @@ def _take_slot(source: str, now: float) -> bool:
         return True
 
 
+def take_slot(source: str, now: float | None = None) -> bool:
+    """Public form of the per-source window, shared with /whatsapp/deliver."""
+    return _take_slot(source, time.monotonic() if now is None else now)
+
+
 def _status_for(result: send_result.SendResult) -> int:
     if result:
         return 200

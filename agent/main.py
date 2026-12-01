@@ -2,11 +2,11 @@
 import os
 import time
 from contextlib import asynccontextmanager
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Header
 from langchain_core.messages import AIMessage, HumanMessage
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from auth import require_api_key_configured, verify_api_key
 from graph import build_agent_graph
@@ -208,6 +208,13 @@ class ResetRequest(BaseModel):
 class NotifyRequest(BaseModel):
     text: str
     source: str = "externo"
+
+
+class WhatsAppDeliverRequest(BaseModel):
+    modo: Literal["mensagens", "resumo"]
+    dias: int = Field(default=1, ge=1, le=14)
+    ref: Optional[str] = Field(default=None, max_length=16)
+    contato: Optional[str] = Field(default=None, max_length=80)
 
 
 class TelegramUpdate(BaseModel):
@@ -535,6 +542,57 @@ def notify(request: NotifyRequest, _: None = Depends(verify_api_key)):
     if outcome.reason:
         body["reason"] = outcome.reason
     return JSONResponse(status_code=outcome.status, content=body)
+
+
+@app.get("/whatsapp/pending")
+def whatsapp_pending(_: None = Depends(verify_api_key)):
+    """Reply debts as facts built by code: opaque ref, the user's saved name, hours (SCN-ISO-02).
+
+    No preview, no pushName, no LLM — for local tools whose model must not read WhatsApp text.
+    """
+    from services import api_audit
+    from services.whatsapp_facts import pending_facts
+
+    started = time.monotonic()
+    status = 500
+    try:
+        body = pending_facts()
+        status = 200
+        return body
+    finally:
+        api_audit.record("/whatsapp/pending", status, int((time.monotonic() - started) * 1000))
+
+
+@app.post("/whatsapp/deliver")
+def whatsapp_deliver(request: WhatsAppDeliverRequest, _: None = Depends(verify_api_key)):
+    """Send a WhatsApp conversation (or the period summary) to the USER on Telegram; the
+    caller only gets a receipt with counts (SCN-ISO-03..06)."""
+    from fastapi.responses import JSONResponse
+
+    from services import api_audit
+    from services.whatsapp_delivery import deliver
+
+    started = time.monotonic()
+    ref = (request.ref or "").strip() or None
+    contato = (request.contato or "").strip() or None
+    params = [k for k in ("ref", "contato") if (ref if k == "ref" else contato)]
+    if request.modo == "mensagens" and (bool(ref) == bool(contato)):
+        api_audit.record("/whatsapp/deliver", 422, 0, params=params, modo=request.modo)
+        raise HTTPException(status_code=422, detail="mensagens needs exactly one of ref or contato")
+    status = 500
+    outcome = None
+    try:
+        outcome = deliver(modo=request.modo, dias=request.dias, ref=ref, contato=contato)
+        status = outcome.status
+        return JSONResponse(status_code=outcome.status, content=outcome.body())
+    finally:
+        api_audit.record(
+            "/whatsapp/deliver", status, int((time.monotonic() - started) * 1000), params=params,
+            modo=request.modo,
+            como=getattr(outcome, "como", None),
+            mensagens=getattr(outcome, "mensagens", None),
+            reason=getattr(outcome, "reason", None),
+        )
 
 
 @app.post("/webhooks/telegram")
@@ -1030,13 +1088,30 @@ def contact_learn_job(wait: bool = False, _: None = Depends(verify_api_key)):
 
 @app.post("/run-task")
 def run_task(request: TaskRequest, _: None = Depends(verify_api_key)):
+    """Invoke one registered tool directly (no chat turn). Errors never echo the exception
+    (SCN-ISO-07); every call leaves a value-free line in api_tools.jsonl (SCN-ISO-08)."""
+    import logging
+
+    from services import api_audit
+
+    started = time.monotonic()
     tool_map = {t.name: t for t in AVAILABLE_TOOLS}
-    if request.task not in tool_map:
-        raise HTTPException(
-            status_code=404, detail=f"Tool '{request.task}' not registered."
-        )
+    known = request.task in tool_map
+    status = 500
     try:
-        result = tool_map[request.task].invoke(request.params)
+        if not known:
+            status = 404
+            raise HTTPException(status_code=404, detail=f"Tool '{request.task}' not registered.")
+        try:
+            result = tool_map[request.task].invoke(request.params)
+        except Exception:
+            logging.getLogger("evi.api").exception("run-task tool %s failed", request.task)
+            raise HTTPException(status_code=500, detail="tool failed; see agent-api logs") from None
+        status = 200
         return {"result": result}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        api_audit.record(
+            "/run-task", status, int((time.monotonic() - started) * 1000),
+            tool=request.task if known else "(desconhecida)",
+            params=request.params.keys() if isinstance(request.params, dict) else (),
+        )

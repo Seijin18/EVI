@@ -1,33 +1,33 @@
 ## 1. Fatos e entrega
 
-- [ ] 1.1 E6: `reply_debts._contact_name` passa o rótulo por `sanitize_contact_name` (vale para a tool, o briefing e a rota nova)
+- [x] 1.1 E6: `reply_debts._contact_name` passa o rótulo por `sanitize_contact_name` (vale para a tool, o briefing e a rota nova)
   - SCN-ISO-01
   - Files: `agent/services/reply_debts.py`, `tests/unit/test_whatsapp_isolation.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_whatsapp_isolation.py tests/unit/test_reply_debts.py -q`
 
-- [ ] 1.2 `services/whatsapp_facts.py`: `pending_facts()` (ref HMAC, `contato` só com `display_name`, `ha_horas`, `total`, `sem_nome`) e `resolve_ref()` contra as pendências atuais
-  - SCN-ISO-02
+- [x] 1.2 `services/whatsapp_facts.py`: `pending_facts()` (ref HMAC, `contato` só com `display_name`, `ha_horas`, `total`, `sem_nome`) e `resolve_ref()` contra as pendências atuais
+  - SCN-ISO-02, SCN-ISO-02b
   - Files: `agent/services/whatsapp_facts.py`, `tests/unit/test_whatsapp_isolation.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_whatsapp_isolation.py -q`
 
-- [ ] 1.3 `services/whatsapp_delivery.py`: resolver por ref ou nome (409 ambíguo, 404, 422 grupo, 403/503 política), formatar, enviar como texto ou `.txt`, modo `resumo`, limite `whatsapp-entrega`, recibo sem conteúdo
+- [x] 1.3 `services/whatsapp_delivery.py`: resolver por ref ou nome (409 ambíguo, 404, 422 grupo, 403/503 política), formatar, enviar como texto ou `.txt`, modo `resumo`, limite `whatsapp-entrega`, recibo sem conteúdo
   - SCN-ISO-03, SCN-ISO-04, SCN-ISO-05
   - Files: `agent/services/whatsapp_delivery.py`, `agent/services/external_notify.py`, `tests/unit/test_whatsapp_isolation.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_whatsapp_isolation.py tests/unit/test_external_notify.py -q`
 
-- [ ] 1.4 Rotas `GET /whatsapp/pending` e `POST /whatsapp/deliver` em `main.py`, com `verify_api_key` e modelo Pydantic (422)
+- [x] 1.4 Rotas `GET /whatsapp/pending` e `POST /whatsapp/deliver` em `main.py`, com `verify_api_key` e modelo Pydantic (422)
   - SCN-ISO-06
   - Files: `agent/main.py`, `tests/unit/test_whatsapp_isolation.py`, `tests/unit/test_auth_required.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_whatsapp_isolation.py tests/unit/test_auth_required.py -q`
 
 ## 2. `/run-task`
 
-- [ ] 2.1 E2: 500 com mensagem fixa e `logger.exception`
+- [x] 2.1 E2: 500 com mensagem fixa e `logger.exception`
   - SCN-ISO-07
   - Files: `agent/main.py`, `tests/unit/test_whatsapp_isolation.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_whatsapp_isolation.py -q`
 
-- [ ] 2.2 E3: `services/api_audit.py` grava em `api_tools.jsonl` uma linha por chamada de `/run-task` e das rotas novas, sem valores
+- [x] 2.2 E3: `services/api_audit.py` grava em `api_tools.jsonl` uma linha por chamada de `/run-task` e das rotas novas, sem valores
   - SCN-ISO-08
   - Files: `agent/services/api_audit.py`, `agent/main.py`, `tests/unit/test_whatsapp_isolation.py`
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit/test_whatsapp_isolation.py -q`

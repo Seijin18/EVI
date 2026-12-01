@@ -1,3 +1,16 @@
+# Execução da fila — iniciada 2026-12-01 (5ª rodada, só o #81)
+## Estado
+- Change atual: evi-whatsapp-isolation (#81) (fase: implementar) — task 1.1
+- Ordem: evi-whatsapp-isolation (#81). Os demais propostos (#67, #79, #68) continuam na fila, fora desta rodada: o pedido do usuário foi executar as tarefas do #81.
+- Concluídos: —
+- Linha de base: suíte unitária verde em 2026-11-30 (2471 passed, 196 skipped) depois de e36e692; ambiente Windows (Docker Desktop), testes na imagem `evi-dev` com `--network none`.
+## Decisões tomadas sem o usuário
+- 2026-12-01 #81: rotas da API em vez de tools do agente (não aumentam o prompt do chat); E3 em `api_tools.jsonl` e não no `turn_log` (não é turno; não polui KPIs).
+## Pendências do usuário (não bloqueantes)
+## Bloqueios
+
+---
+
 # Execução da fila — iniciada 2026-11-07 (4ª rodada)
 ## Estado
 - Change atual: evi-capability-gaps (#67) (fase: ativar/implementar) — task 1.1
