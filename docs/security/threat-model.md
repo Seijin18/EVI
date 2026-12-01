@@ -332,6 +332,43 @@ aviso que cita terceiros (nome de cliente, título de tarefa) e poderia vazar pa
 - A chave passa a ser lida por mais um cliente no host (`notify.py` do orquestrador, que lê o `.env`) (F62).
 - O limite é em memória e zera quando o processo reinicia (F63).
 
+## 15. WhatsApp isolado do orquestrador (evi-whatsapp-isolation)
+
+Revisão leve (task 3.1, 2026-12-01). Duas rotas novas no `agent-api` para clientes locais com a chave:
+`GET /whatsapp/pending` (fatos montados por código) e `POST /whatsapp/deliver` (conteúdo entregue ao usuário no
+Telegram). O consumidor é o MCP do orquestrador do dia, cujo modelo tem shell e não deve ler texto de terceiros
+(padrão *dual LLM*). Sem porta nem container novo. Achados F65–F68 em [`findings.md`](findings.md).
+
+**Ativos.** A integridade da sessão do orquestrador (não ser instruída nem enviesada por mensagens); o conteúdo das
+conversas; a política "para de ler"; o chat do Telegram.
+
+**Atacantes.** Remetente de WhatsApp que escreve instruções no texto ou no próprio `pushName`; processo local com a
+`EVI_API_KEY`; cliente local com defeito em laço.
+
+**Fronteiras.** Remetente → Evolution → timeline local → (código) → JSON para o cliente; ou → Telegram do usuário.
+Nenhum texto de terceiro atravessa para o cliente.
+
+**Controles implementados.**
+
+- `/whatsapp/pending`: sem prévia, sem `pushName`, sem LLM. `contato` só é o `display_name` (nome salvo pelo
+  usuário, `name_source` user/vcard/agenda), passado por `sanitize_contact_name`; sem ele, `null`.
+- `ref` = HMAC-SHA256 do JID canônico com chave derivada da `EVI_API_KEY`: não revela o número; só resolve contra
+  as pendências atuais.
+- `/whatsapp/deliver`: destino fixo `TELEGRAM_CHAT_ID`, sem `parse_mode`, marcadores removidos; recibo só com
+  contagens. Recusas (404/409/422/403/503) antes de qualquer leitura; 409 dá só a quantidade de candidatos (os
+  rótulos podem ser `pushName`). Política checada no JID cru e no canônico.
+- Limite compartilhado com `/notify` (origem `whatsapp-entrega`, `EVI_NOTIFY_RATE_PER_HOUR`).
+- `/run-task`: 500 com mensagem fixa (E2); `api_tools.jsonl` por chamada, só com nomes de parâmetros, status e
+  duração (E3).
+- Nome nas pendências sanitizado em `list_debts` (E6), o que vale também para a tool e o briefing do Telegram.
+
+**Riscos residuais.**
+
+- O cliente sabe quem espera resposta (nomes salvos pelo usuário) e há quanto tempo (F66).
+- Quem tem a chave pode mandar ao Telegram do usuário conversas de contatos não bloqueados (F67).
+- `/run-task` continua aceitando qualquer tool, inclusive as de leitura de texto do WhatsApp; o isolamento depende
+  do cliente não chamá-las (E1, aceito; o MCP do orquestrador não as expõe).
+
 ## Hipóteses da revisão (2.3) — resultados
 
 Validadas em 2026-10-13 (task 2.3); evidência detalhada em [`findings.md`](findings.md).

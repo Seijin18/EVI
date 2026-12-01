@@ -51,7 +51,7 @@ Both WhatsApp routes SHALL answer 401 without a valid key when `EVI_API_KEY` is 
 - **THEN** the response is 500 with detail `tool failed; see agent-api logs` and does not contain "xyz"
 
 ### Requirement: Direct API tool calls are audited without values
-Every call to `/run-task`, `/whatsapp/pending` and `/whatsapp/deliver` SHALL append one JSON line to `api_tools.jsonl` in `EVI_LOG_DIR` with timestamp, route, tool name (for `/run-task`), parameter names, HTTP status and duration, and SHALL NOT record parameter values, contact names or message text.
+Every call to `/run-task`, `/whatsapp/pending` and `/whatsapp/deliver` that passes the API key and the request-body schema SHALL append one JSON line to `api_tools.jsonl` in `EVI_LOG_DIR` with timestamp, route, tool name (for `/run-task`), parameter names, HTTP status and duration, and SHALL NOT record parameter values, contact names or message text.
 
 #### Scenario: SCN-ISO-08
 - **WHEN** `/run-task` is called with `{"task": "create_task", "params": {"title": "segredo"}}` and `/whatsapp/deliver` delivers a conversation

@@ -1,12 +1,16 @@
 # Execução da fila — iniciada 2026-12-01 (5ª rodada, só o #81)
 ## Estado
-- Change atual: evi-whatsapp-isolation (#81) (fase: implementar) — task 1.1
+- Change atual: — (rodada concluída em 2026-12-01)
 - Ordem: evi-whatsapp-isolation (#81). Os demais propostos (#67, #79, #68) continuam na fila, fora desta rodada: o pedido do usuário foi executar as tarefas do #81.
-- Concluídos: —
+- Concluídos: evi-whatsapp-isolation (arquivado 2026-12-01, commits 13f43de..archive)
+- Gates no fechamento: 2494 unit passed / 196 skipped, ruff E/W/F e S/B nos arquivos novos, smoke 15/15, `openspec validate --specs` 10/10, security-scan sem FAIL novo (só `perms.env`, F64).
 - Linha de base: suíte unitária verde em 2026-11-30 (2471 passed, 196 skipped) depois de e36e692; ambiente Windows (Docker Desktop), testes na imagem `evi-dev` com `--network none`.
 ## Decisões tomadas sem o usuário
 - 2026-12-01 #81: rotas da API em vez de tools do agente (não aumentam o prompt do chat); E3 em `api_tools.jsonl` e não no `turn_log` (não é turno; não polui KPIs).
+- 2026-12-01 #81: o 422 do schema do Pydantic não chega à rota e não entra em `api_tools.jsonl`; a spec foi ajustada para "que passa a chave e o schema".
+- 2026-12-01 #81: `test_reply_debts.py::test_scn_ux_01_missing_item_error_states_the_valid_range` falha quando o arquivo roda sozinho (também no HEAD anterior: um teste anterior deixa `briefing.db` falso); passa na suíte completa. Não corrigido aqui (fora do escopo).
 ## Pendências do usuário (não bloqueantes)
+- [ ] evi-whatsapp-isolation: avaliar em 2026-12-08 a janela de uso real (`logs/api_tools.jsonl`: ≥ 95 % de `/whatsapp/deliver` com status 200; nenhuma chamada do orquestrador a `list_recent_whatsapp_messages`, `summarize_whatsapp_messages`, `search_whatsapp_conversation`, `get_whatsapp_contact_info` ou `list_reply_debts` via `/run-task`)
 ## Bloqueios
 
 ---

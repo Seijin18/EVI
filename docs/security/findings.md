@@ -265,3 +265,21 @@ Revisão leve (modelo de ameaças §14). Nova rota `POST /notify`, sem LLM, só 
   em volumes do Docker (override local), não em bind.
 
 Resumo: +1 baixo (F61), +3 info (F62–F64); as linhas da tabela acima não foram recontadas.
+
+## Atualização de 2026-12-01 — evi-whatsapp-isolation (task 3.1)
+
+Revisão leve (modelo de ameaças §15). Origem: verificação de segurança do MCP do orquestrador
+(`orquestrador/docs/seguranca-mcp-evi.md`, achados E2, E3 e E6).
+
+- **F65 (baixo, corrigido):** `list_reply_debts` punha o nome do contato fora de `«externo»`; sem nome salvo é o
+  `pushName`, escolhido pelo remetente (até 256 caracteres). Agora `list_debts` passa o nome por
+  `sanitize_contact_name` (vale para a tool, o briefing e `/whatsapp/pending`). (E6)
+- **F66 (info, aceito):** `/whatsapp/pending` revela ao cliente quem espera resposta (nome salvo pelo usuário) e há
+  quanto tempo. O nome é do próprio usuário; prévia e `pushName` não saem.
+- **F67 (baixo, aceito):** quem tem a `EVI_API_KEY` pode pedir que conversas de contatos não bloqueados sejam
+  enviadas ao Telegram do usuário. O destino é fixo e o limite por hora vale; é poder menor que o de `/run-task`.
+- **F68 (baixo, corrigido):** `/run-task` devolvia `str(e)` no 500 (E2) e não deixava registro (E3). Agora a
+  mensagem é fixa, a exceção vai para o log do container e cada chamada gera uma linha em `api_tools.jsonl`, sem
+  valores.
+
+Resumo: +3 baixo (F65, F67, F68), +1 info (F66); as linhas da tabela acima não foram recontadas.

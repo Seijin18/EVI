@@ -34,14 +34,14 @@
 
 ## 3. Segurança e fechamento
 
-- [ ] 3.1 Revisão leve: §15 no modelo de ameaças (rotas de leitura e entrega), `./scripts/evi-security-scan`, achados (E2, E3, E6) em `findings.md`
+- [x] 3.1 Revisão leve: §15 no modelo de ameaças (rotas de leitura e entrega), `./scripts/evi-security-scan`, achados (E2, E3, E6) em `findings.md`
   - Files: `docs/security/threat-model.md`, `docs/security/findings.md`
   - Verify: `./scripts/evi-security-scan` sem FAIL novo
 
-- [ ] 3.2 Gates completos: suíte unitária inteira, ruff, smoke offline sem regressão
+- [x] 3.2 Gates completos: suíte unitária inteira, ruff, smoke offline sem regressão
   - Files: —
   - Verify: `PYTHONPATH=agent python3 -m pytest tests/unit -q` e `ruff check agent/ --select E,W,F --ignore E501` e `./scripts/evi-test smoke`
 
-- [ ] 3.3 Sincronizar as specs `agent-api` e `messaging-whatsapp` com o as-built, BACKLOG (#81) e Progress; arquivar
+- [x] 3.3 Sincronizar as specs `agent-api` e `messaging-whatsapp` com o as-built, BACKLOG (#81) e Progress; arquivar
   - Files: `openspec/specs/agent-api/spec.md`, `openspec/specs/messaging-whatsapp/spec.md`, `openspec/BACKLOG.md`, `Progress.md`
   - Verify: `openspec validate --specs`
