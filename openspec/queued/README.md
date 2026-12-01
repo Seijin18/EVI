@@ -19,6 +19,7 @@ Ordem (06/11, por relevância e consumo de LLM; dependências respeitadas): [`BA
 
 | Change | Por que está aqui |
 |---|---|
+| `evi-whatsapp-isolation` | #81, pedido do usuário em 2026-12-01: executar **antes** de `evi-capability-gaps`; 0 LLM novo |
 | `evi-capability-gaps` | Depois de `evi-study-calendar`; ~0 LLM |
 | `evi-study-manage` | #79, depois de `evi-capability-gaps` e **antes** de `evi-approval-inbox` (que migra as confirmações `s1:`); 0 LLM |
 | `evi-approval-inbox` | Depois de `evi-study-manage`: migra as confirmações criadas pelos anteriores (`p1:`, `s1:`, lacunas) |
