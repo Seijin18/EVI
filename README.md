@@ -51,9 +51,11 @@ criar ícone.
 
 ## Ícone
 
-- **Cor:** verde com `/health` ok, amarelo com `degraded`, vermelho com `down` ou sem resposta.
-  Há um ícone roxo ("J") para o modo jogo (`modo-jogo.json` existe) e um azul ("…") para ação em
-  andamento.
+- **Forma:** o contorno do busto da Eevee (orelhas, topete, queixo e gola), em `painel\marca.py`.
+  Traçado a partir de uma imagem de referência, para uso pessoal.
+- **Cor:** a de um elemento de evolução. Folha (verde) com `/health` ok, raio (amarelo) com
+  `degraded`, fogo (laranja) com `down` ou sem resposta, psíquico (lilás) no modo jogo
+  (`modo-jogo.json` existe) e água (azul) com uma ação em andamento.
 - **Saúde degradada é um aviso no status:** a dica, a linha "EVI" do menu e o bloco EVI mostram
   "⚠ degradada: <checks com falha>". A EVI continua contando como ligada e a ação oferecida
   continua sendo "Reiniciar a EVI".
@@ -71,7 +73,11 @@ criar ícone.
 ## Janela
 
 "Abrir painel" (ou um clique no ícone) mostra a janela "Painel EVI". Fechar no X só esconde; abrir
-de novo reaproveita a mesma janela. Sete blocos, atualizados sem recarregar a página:
+de novo reaproveita a mesma janela. Dois temas, escolhidos no topo da janela: **Lua** (escuro,
+grafite e dourado) e **Toca** (café e caramelo). **Auto** segue o modo claro/escuro do Windows. A
+escolha fica em `logs	ema.txt`, porque a janela roda em modo privado e não guarda nada.
+
+Sete blocos, atualizados sem recarregar a página:
 
 | Bloco | Conteúdo | Atualiza |
 |---|---|---|
@@ -216,7 +222,8 @@ painel\evi.py        cliente da API da EVI (loopback, lista fechada, sem redirec
 painel\docker.py     docker info / ps
 painel\monitor.py    cache único, cor, dica e menu
 painel\controle.py   modo jogo e iniciar/reiniciar (tabela A–D)
-painel\web.py        FastAPI: página, blocos, POST de controle
+painel\web.py        FastAPI: página, blocos, POST de controle e do tema
+painel\marca.py      contorno da EVI (SVG da página e ícone da bandeja)
 painel\bandeja.py    ícone (pystray) e caixas Sim/Não nativas
 painel\janela.py     janela (pywebview / WebView2)
 ```

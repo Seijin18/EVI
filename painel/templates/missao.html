@@ -1,12 +1,15 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-tema="{{ tema }}">
 <head>
 <meta charset="utf-8">
 <title>Painel EVI — {{ m.id }}</title>
 <link rel="stylesheet" href="/static/painel.css">
 </head>
 <body>
-<header><h1>Missão {{ m.id }}</h1><a href="/">← voltar ao painel</a> <span class="sub">só leitura</span></header>
+<header class="topo">
+<div class="marca-caixa">{{ marca("neutra", "EVI") }}</div>
+<div class="titulo"><h1>Missão {{ m.id }}</h1><span class="sub"><a href="/">← voltar ao painel</a> · só leitura</span></div>
+</header>
 <main class="doc">
 {% for nome, texto in m.docs.items() %}
 <section class="bloco"><h2>{{ nome }}</h2>

@@ -1,4 +1,4 @@
-"""Ícone na área de notificação: cor do estado, dica curta e menu de controle.
+"""Ícone na área de notificação: contorno na cor do estado, dica curta e menu de controle.
 
 A dica e o menu só têm estados, contagens e horas: nada de nomes nem títulos.
 """
@@ -11,21 +11,15 @@ import threading
 from dataclasses import dataclass
 from typing import Callable
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 
+from . import marca
 from .controle import ROTULOS_MJ, Controle, Recusa
 from .monitor import Monitor, Resumo
 
 log = logging.getLogger("painel")
 
 NOME = "Painel EVI"
-CORES = {
-    "verde": ((46, 160, 67), "E"),
-    "amarelo": ((212, 160, 23), "!"),
-    "vermelho": ((215, 58, 73), "E"),
-    "jogo": ((123, 75, 214), "J"),
-    "andamento": ((31, 111, 235), "…"),
-}
 
 MB_YESNO, MB_OK = 0x4, 0x0
 MB_ICONQUESTION, MB_ICONINFORMATION, MB_ICONWARNING = 0x20, 0x40, 0x30
@@ -45,16 +39,9 @@ def caixa_aviso(texto: str, titulo: str = NOME) -> None:
 
 
 def desenhar(tipo: str, tamanho: int = 64) -> Image.Image:
-    rgb, letra = CORES.get(tipo, CORES["vermelho"])
-    img = Image.new("RGBA", (tamanho, tamanho), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.ellipse((2, 2, tamanho - 3, tamanho - 3), fill=rgb + (255,), outline=(255, 255, 255, 255), width=3)
-    try:
-        fonte = ImageFont.truetype("segoeuib.ttf", int(tamanho * 0.55))
-    except OSError:
-        fonte = ImageFont.load_default()
-    d.text((tamanho / 2, tamanho / 2), letra, fill=(255, 255, 255, 255), font=fonte, anchor="mm")
-    return img
+    """Contorno da EVI na cor do estado (folha, raio, fogo, psíquico ou água)."""
+    cor = marca.CORES_ESTADO.get(tipo, marca.CORES_ESTADO["vermelho"])
+    return marca.desenhar(cor, tamanho)
 
 
 @dataclass

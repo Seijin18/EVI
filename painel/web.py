@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader
 from markupsafe import Markup, escape
 
-from . import leitores
+from . import leitores, marca
 from .config import Config
 from .controle import Controle, Recusa
 from .monitor import Monitor, texto_modo_jogo, texto_pausada
@@ -38,6 +38,8 @@ INTERVALOS = {"evi": 15, "hoje": 300, "dia": 30, "missoes": 30, "notificacoes": 
 NONCE_VIDA = 120.0
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
        "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+
+TEMAS = ("auto", "lua", "toca")  # auto segue o claro/escuro do Windows
 
 _EXT_RE = re.compile(r"«externo:([^»]{0,40})»(.*?)«/externo»", re.S)
 
@@ -95,6 +97,27 @@ class Painel:
         self.env.filters["externo"] = marcar_externo
         self.env.filters["linhas_externo"] = linhas_externo
         self.env.filters["horas"] = _horas
+        self.env.globals["marca"] = marca.svg
+
+    # ------------------------------------------------------------ tema (escolha salva no painel)
+
+    @property
+    def _arquivo_tema(self) -> Path:
+        return self.cfg.logs_dir / "tema.txt"
+
+    def tema(self) -> str:
+        try:
+            valor = self._arquivo_tema.read_text(encoding="utf-8").strip()
+        except OSError:
+            return "auto"
+        return valor if valor in TEMAS else "auto"
+
+    def salvar_tema(self, valor: str) -> bool:
+        if valor not in TEMAS:
+            return False
+        self.cfg.logs_dir.mkdir(parents=True, exist_ok=True)
+        self._arquivo_tema.write_text(valor, encoding="utf-8")
+        return True
 
     # ------------------------------------------------------------ contexto dos blocos
 
@@ -141,13 +164,13 @@ class Painel:
     def pagina(self) -> str:
         blocos = [{"nome": n, "url": f"/bloco/{n}", "intervalo": INTERVALOS[n],
                    "html": Markup(self.bloco(n))} for n in BLOCOS]
-        return self.env.get_template("index.html").render(blocos=blocos, token=self.token)
+        return self.env.get_template("index.html").render(blocos=blocos, token=self.token, tema=self.tema())
 
     def pagina_missao(self, mid: str) -> str | None:
         dados = leitores.missao_docs(self.cfg, mid)
         if dados is None:
             return None
-        return self.env.get_template("missao.html").render(m=dados)
+        return self.env.get_template("missao.html").render(m=dados, tema=self.tema())
 
     # ------------------------------------------------------------ nonces de confirmação
 
@@ -180,8 +203,9 @@ def criar_app(painel: Painel) -> FastAPI:
         host = request.headers.get("host", "")
         if host not in cfg.hosts_validos:
             return PlainTextResponse("Host inválido", status_code=400)
-        if request.method not in ("GET", "HEAD") and request.url.path.startswith("/acao/"):
-            # Os únicos POST que existem são os de controle; o resto cai no 405 do roteador.
+        caminho = request.url.path
+        if request.method not in ("GET", "HEAD") and (caminho.startswith("/acao/") or caminho == "/tema"):
+            # Os únicos POST que existem são os de controle e o do tema; o resto cai no 405 do roteador.
             origem = request.headers.get("origin", "")
             token = request.headers.get("x-painel-token", "")
             if origem != cfg.origem or not hmac.compare_digest(token.encode(), painel.token.encode()):
@@ -215,6 +239,17 @@ def criar_app(painel: Painel) -> FastAPI:
         if html is None:
             return PlainTextResponse("missão não encontrada", status_code=404)
         return html
+
+    @app.post("/tema")
+    async def tema(request: Request):
+        try:
+            corpo = await request.json()
+        except ValueError:
+            corpo = None
+        valor = corpo.get("tema") if isinstance(corpo, dict) else None
+        if not isinstance(valor, str) or not painel.salvar_tema(valor):
+            return PlainTextResponse("tema inválido", status_code=400)
+        return Response(status_code=204)
 
     @app.post("/acao/{acao}/preparar", response_class=HTMLResponse)
     def preparar(acao: str):

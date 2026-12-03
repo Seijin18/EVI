@@ -1,5 +1,5 @@
 {% from "_controle.html" import andamento as and_, botao %}
-<h2>{{ titulo }} <span class="ponto {{ r.icone }}"></span></h2>
+<h2>{{ titulo }} {{ marca("estado-" ~ r.icone, "estado da EVI") }}</h2>
 <p class="estado {{ r.cor }}">{{ texto_evi }}</p>
 {% if r.evi_erro %}<p class="falha">{{ r.evi_erro }}</p>{% endif %}
 <div class="controle">

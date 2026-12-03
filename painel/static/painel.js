@@ -42,6 +42,18 @@
     setInterval(function () { recarregar(sec); }, s * 1000);
   });
 
+  // Tema: a escolha fica salva no painel (a janela roda em modo privado, sem localStorage).
+  document.addEventListener("click", function (ev) {
+    var t = ev.target.closest("button[data-tema]");
+    if (!t) return;
+    var valor = t.getAttribute("data-tema");
+    document.documentElement.setAttribute("data-tema", valor);
+    document.querySelectorAll("button[data-tema]").forEach(function (x) {
+      x.setAttribute("aria-pressed", x === t ? "true" : "false");
+    });
+    post("/tema", { tema: valor });
+  });
+
   document.addEventListener("click", function (ev) {
     var b = ev.target.closest("button[data-acao], button[data-confirmar], button[data-cancelar], button[data-atualizar]");
     if (!b) return;
