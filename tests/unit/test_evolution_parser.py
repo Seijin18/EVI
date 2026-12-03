@@ -84,3 +84,27 @@ def test_text_message_kind_is_text():
     msgs = parse_evolution_webhook(_load("messages_upsert.json"))
     assert msgs[0].kind == "text"
     assert msgs[0].media_key is None
+
+
+def _push_body(from_me: bool):
+    return {
+        "event": "messages.upsert",
+        "data": {
+            "key": {"id": "PN1", "remoteJid": "5511988887777@s.whatsapp.net", "fromMe": from_me},
+            "pushName": "Dono da Conta",
+            "message": {"conversation": "oi"},
+            "messageTimestamp": 1767225600,
+        },
+    }
+
+
+def test_from_me_pushname_is_not_the_chat_label():
+    """fromMe pushName is the owner's own profile name: it must not label the chat."""
+    (msg,) = parse_evolution_webhook(_push_body(from_me=True))
+    assert msg.from_me is True
+    assert msg.label == ""
+
+
+def test_incoming_pushname_is_the_label():
+    (msg,) = parse_evolution_webhook(_push_body(from_me=False))
+    assert msg.label == "Dono da Conta"

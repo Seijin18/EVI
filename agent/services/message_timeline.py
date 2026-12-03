@@ -32,6 +32,8 @@ def record_whatsapp_message(msg: IncomingMessage) -> bool:
         return False
 
     chat_jid = canonical_jid(msg.sender)
+    # A label on a fromMe message would be the owner's own name: never name the chat after it.
+    chat_label = "" if msg.from_me else msg.label
     existing = timeline_source_ids(chat_jid)
     if msg.id and msg.id in existing:
         recorded = False
@@ -40,12 +42,12 @@ def record_whatsapp_message(msg: IncomingMessage) -> bool:
             chat_jid,
             source_id=msg.id or f"msg_{hash(msg.text) & 0xFFFF}",
             text_preview=_preview(msg),
-            label=msg.label,
+            label=chat_label,
             ts=msg.ts or None,
         )
 
     if msg.is_group and msg.participant and "@s.whatsapp.net" in msg.participant:
-        part_label = msg.label or msg.participant.split("@", 1)[0]
+        part_label = chat_label or msg.participant.split("@", 1)[0]
         ensure_contact(msg.participant, label=part_label)
         part_ids = timeline_source_ids(msg.participant)
         part_key = f"{msg.id}:p" if msg.id else f"grp_{hash(msg.text) & 0xFFFF}"

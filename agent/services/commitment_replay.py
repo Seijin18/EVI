@@ -166,7 +166,8 @@ def replay_commitments_from_evolution_log(
             ts=ts_raw,
             from_me=bool(row.get("from_me")),
             is_group=bool(row.get("is_group")),
-            label=str(row.get("label") or row.get("pushName") or ""),
+            # fromMe rows carry the owner's own pushName (older logs): never the chat's label.
+            label="" if row.get("from_me") else str(row.get("label") or row.get("pushName") or ""),
         )
         commitment, _method = extract_commitment_with_fallback(msg)
         if not commitment:

@@ -38,6 +38,31 @@ def test_from_me_preview_and_dedupe(tmp_path, monkeypatch):
     assert [r["text_preview"] for r in rows] == ["[eu] te mando a modelagem"]
 
 
+def test_from_me_label_never_names_the_contact(tmp_path, monkeypatch):
+    """A fromMe message must not give the chat the owner's own name (whatsapp_label)."""
+    monkeypatch.setenv("EVI_CONTACT_MEMORY_DIR", str(tmp_path))
+    calls = []
+    monkeypatch.setattr(
+        "services.contact_registry.touch_contact",
+        lambda jid, whatsapp_label="", phone="": calls.append((jid, whatsapp_label)),
+    )
+    assert record_whatsapp_message(_msg(from_me=True, text="oi", label="Dono da Conta")) is True
+    assert calls and all(label == "" for _, label in calls)
+    profile = next((tmp_path / "contacts").iterdir()) / "profile.md"
+    assert "Dono da Conta" not in profile.read_text(encoding="utf-8")
+
+
+def test_incoming_label_still_names_the_contact(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVI_CONTACT_MEMORY_DIR", str(tmp_path))
+    calls = []
+    monkeypatch.setattr(
+        "services.contact_registry.touch_contact",
+        lambda jid, whatsapp_label="", phone="": calls.append((jid, whatsapp_label)),
+    )
+    assert record_whatsapp_message(_msg(from_me=False, text="oi", label="André")) is True
+    assert ("André" in [label for _, label in calls])
+
+
 def test_evi_echo_not_recorded(tmp_path, monkeypatch):
     monkeypatch.setenv("EVI_CONTACT_MEMORY_DIR", str(tmp_path))
     assert record_whatsapp_message(_msg(from_me=True, text="[EVI] ok")) is False

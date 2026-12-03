@@ -89,7 +89,9 @@ def _records_to_messages(
         audio = None if text.strip() else _audio_info(item)
         if not text.strip() and audio is None:
             continue
-        label = str(item.get("pushName") or key.get("pushName") or "")
+        # On fromMe messages pushName is the OWNER's own profile name, never the chat's:
+        # using it as the label named other people's contacts after the owner.
+        label = "" if from_me else str(item.get("pushName") or key.get("pushName") or "")
         participant = str(key.get("participant") or item.get("participant") or "")
         ts = str(
             item.get("messageTimestamp")
