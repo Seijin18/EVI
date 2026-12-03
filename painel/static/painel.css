@@ -1,0 +1,28 @@
+:root { color-scheme: light dark; --borda: #8884; --ok: #1a7f37; --falha: #c62828; --aviso: #b26a00; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.4 "Segoe UI", system-ui, sans-serif; }
+header { padding: 10px 16px; border-bottom: 1px solid var(--borda); display: flex; gap: 12px; align-items: baseline; }
+header h1 { font-size: 18px; margin: 0; }
+main { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 12px; padding: 12px; }
+main.doc { grid-template-columns: 1fr; }
+.bloco { border: 1px solid var(--borda); border-radius: 8px; padding: 8px 12px; overflow: auto; max-height: 640px; }
+.bloco h2 { font-size: 16px; margin: 4px 0 8px; display: flex; gap: 8px; align-items: center; }
+.bloco h3 { font-size: 13px; margin: 10px 0 4px; opacity: .8; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--borda); vertical-align: top; }
+.sub, .nota { opacity: .7; font-size: 12px; font-weight: normal; }
+.ok, .verde { color: var(--ok); }
+.falha, .vermelho { color: var(--falha); }
+.amarelo, .aviso { color: var(--aviso); }
+.estado { font-weight: 600; }
+.ponto { display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: #888; }
+.ponto.verde { background: #2ea043; } .ponto.amarelo { background: #d4a017; } .ponto.vermelho { background: #d73a49; }
+.ponto.jogo { background: #7b4bd6; } .ponto.andamento { background: #1f6feb; }
+.controle { margin: 6px 0; }
+button { font: inherit; padding: 4px 10px; margin: 2px 4px 2px 0; cursor: pointer; }
+button.mini { font-size: 11px; padding: 1px 6px; }
+.confirmacao { border: 1px solid var(--aviso); border-radius: 6px; padding: 6px 10px; margin: 6px 0; }
+.andamento { color: #1f6feb; font-weight: 600; }
+pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; }
+ul.texto { padding-left: 18px; margin: 4px 0; }
+.externo { background: #8882; border-bottom: 1px dotted var(--aviso); }

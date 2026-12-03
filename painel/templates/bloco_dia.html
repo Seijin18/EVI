@@ -1,0 +1,8 @@
+<h2>{{ titulo }} <span class="sub">{{ hoje }}</span></h2>
+{% if tarefas is none %}<p>sem registro hoje</p>
+{% elif not tarefas %}<p>nenhuma tarefa no registro de hoje</p>
+{% else %}
+<table><tr><th>#</th><th>título</th><th>status</th><th>precisa de você</th></tr>
+{% for t in tarefas %}<tr><td>{{ t.num }}</td><td>{{ t.titulo }}</td><td>{{ t.status }}</td><td class="{{ 'falha' if t.precisa else '' }}">{{ t.precisa or '—' }}</td></tr>{% endfor %}
+</table>
+{% endif %}

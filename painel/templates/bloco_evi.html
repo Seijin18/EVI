@@ -1,0 +1,37 @@
+{% from "_controle.html" import andamento as and_, botao %}
+<h2>{{ titulo }} <span class="ponto {{ r.icone }}"></span></h2>
+<p class="estado {{ r.cor }}">{{ texto_evi }}</p>
+{% if r.evi_erro %}<p class="falha">{{ r.evi_erro }}</p>{% endif %}
+<div class="controle">
+{{ botao("evi", rotulo, hab.evi) }}
+<div class="acao-area"></div>
+{{ and_(andamento, ultima) }}
+</div>
+{% if r.saude %}
+<h3>Saúde ({{ r.saude.status }})</h3>
+<table><tr><th>check</th><th>estado</th><th>detalhe</th></tr>
+{% for nome, c in r.saude.checks.items() %}
+<tr><td>{{ nome }}</td><td class="{{ 'ok' if c.ok else 'falha' }}">{{ 'ok' if c.ok else 'falha' }}</td><td>{{ c.detalhe }}</td></tr>
+{% endfor %}
+</table>
+{% endif %}
+<h3>Containers (projeto evi)</h3>
+{% if r.docker_ok is none %}<p>verificando…</p>
+{% elif not r.docker_ok %}<p class="falha">Docker parado</p>
+{% elif r.containers is none %}<p>não consegui listar os containers</p>
+{% elif not r.containers %}<p>nenhum container do projeto evi</p>
+{% else %}
+<table><tr><th>nome</th><th>estado</th><th>status</th></tr>
+{% for c in r.containers %}<tr><td>{{ c.nome }}</td><td class="{{ 'ok' if c.estado == 'running' else 'falha' }}">{{ c.estado }}</td><td>{{ c.status }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+<h3>Métricas</h3>
+{% if r.metricas %}
+<p>Requisições: {{ r.metricas.requisicoes if r.metricas.requisicoes is not none else '—' }} · Turnos: {{ r.metricas.turnos if r.metricas.turnos is not none else '—' }} · Latência média: {{ (r.metricas.latencia_ms ~ ' ms') if r.metricas.latencia_ms is not none else '—' }}</p>
+{% else %}<p>sem métricas</p>{% endif %}
+<h3>Últimas chamadas à API (api_tools.jsonl)</h3>
+{% if api_tools %}
+<table><tr><th>hora</th><th>rota</th><th>status</th><th>ms</th></tr>
+{% for l in api_tools %}<tr><td>{{ l.hora }}</td><td>{{ l.rota }}</td><td>{{ l.status }}</td><td>{{ l.ms }}</td></tr>{% endfor %}
+</table>
+{% else %}<p>nenhuma chamada registrada</p>{% endif %}

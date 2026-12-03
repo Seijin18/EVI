@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="painel-token" content="{{ token }}">
+<title>Painel EVI</title>
+<link rel="stylesheet" href="/static/painel.css">
+<script src="/static/painel.js" defer></script>
+</head>
+<body>
+<header><h1>Painel EVI</h1><span class="sub">local, só leitura (fora as ações de controle com confirmação)</span></header>
+<main>
+{% for b in blocos %}
+<section id="bloco-{{ b.nome }}" class="bloco" data-url="{{ b.url }}" data-intervalo="{{ b.intervalo }}">
+{{ b.html }}
+</section>
+{% endfor %}
+</main>
+</body>
+</html>

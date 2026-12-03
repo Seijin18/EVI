@@ -1,0 +1,7 @@
+{% macro andamento(andamento, ultima) %}
+{% if andamento %}<p class="andamento">⏳ em andamento: {{ andamento.rotulo }} (desde {{ andamento.hora }})</p>{% endif %}
+{% if ultima %}<p class="ultima {{ 'ok' if ultima.ok else 'falha' }}">Última ação: {{ ultima.rotulo }} às {{ ultima.hora }} — {{ ultima.resultado }}</p>{% endif %}
+{% endmacro %}
+{% macro botao(acao, rotulo, habilitado) %}
+<button type="button" data-acao="{{ acao }}"{% if not habilitado %} disabled{% endif %}>{{ rotulo }}</button>
+{% endmacro %}
