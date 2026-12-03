@@ -1,0 +1,7 @@
+<h2>{{ titulo }}</h2>
+{% if not notificacoes %}<p>nenhuma notificação</p>
+{% else %}
+<table><tr><th>hora</th><th>origem</th><th>caracteres</th><th>entregue</th><th>status</th></tr>
+{% for n in notificacoes %}<tr><td>{{ n.hora }}</td><td>{{ n.origem }}</td><td>{{ n.chars }}</td><td class="{{ 'ok' if n.entregue == 'sim' else 'falha' }}">{{ n.entregue }}</td><td>{{ n.status }}</td></tr>{% endfor %}
+</table>
+{% endif %}

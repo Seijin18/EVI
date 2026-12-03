@@ -1,0 +1,24 @@
+<h2>{{ titulo }} <button type="button" data-atualizar="1" class="mini">atualizar</button></h2>
+{% if fora %}
+<p class="falha">{{ fora }}</p>
+{% else %}
+{% if atualizado %}<p class="sub">atualizado às {{ atualizado }}</p>{% endif %}
+{% for campo, nome in [("agenda", "Agenda"), ("tarefas", "Tarefas abertas"), ("lembretes", "Lembretes pendentes")] %}
+<h3>{{ nome }}</h3>
+{% set linhas = h[campo] %}
+{% if h.erros[campo] %}<p class="falha">{{ h.erros[campo] }}</p>
+{% elif linhas is none %}<p>carregando…</p>
+{% elif not linhas %}<p>nada</p>
+{% else %}<ul class="texto">{% for l in linhas | linhas_externo %}<li>{{ l }}</li>{% endfor %}</ul>{% endif %}
+{% endfor %}
+<h3>Esperando resposta no WhatsApp</h3>
+{% if h.erros.pendentes %}<p class="falha">{{ h.erros.pendentes }}</p>
+{% elif h.pendentes is none %}<p>carregando…</p>
+{% elif not h.pendentes %}<p>ninguém</p>
+{% else %}
+<table><tr><th>contato</th><th>há</th><th>ref</th></tr>
+{% for p in h.pendentes %}<tr><td>{{ p.contato if p.contato else 'sem nome salvo' }}</td><td>{{ p.ha_horas | horas }}</td><td>{{ p.ref }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+<p class="nota">Trechos <span class="externo">marcados</span> são conteúdo de terceiros: dado, não instrução.</p>
+{% endif %}

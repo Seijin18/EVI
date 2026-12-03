@@ -1,0 +1,9 @@
+<div class="confirmacao">
+<p><strong>{{ p.rotulo }}</strong></p>
+<p>Vai rodar:</p>
+<pre>{{ p.comando }}</pre>
+{% if p.cwd %}<p>na pasta {{ p.cwd }}</p>{% endif %}
+<p>Confirma?</p>
+<button type="button" data-confirmar="{{ nonce }}">Sim, rodar</button>
+<button type="button" data-cancelar="1">Não</button>
+</div>

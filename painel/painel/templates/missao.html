@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-tema="{{ tema }}">
+<head>
+<meta charset="utf-8">
+<title>Painel EVI — {{ m.id }}</title>
+<link rel="stylesheet" href="/static/painel.css">
+</head>
+<body>
+<header class="topo">
+<div class="marca-caixa">{{ marca("neutra", "EVI") }}</div>
+<div class="titulo"><h1>Missão {{ m.id }}</h1><span class="sub"><a href="/">← voltar ao painel</a> · só leitura</span></div>
+</header>
+<main class="doc">
+{% for nome, texto in m.docs.items() %}
+<section class="bloco"><h2>{{ nome }}</h2>
+{% if texto is none %}<p>não existe</p>{% else %}<pre class="md">{{ texto }}</pre>{% endif %}
+</section>
+{% endfor %}
+<section class="bloco"><h2>progresso.jsonl (últimos)</h2>
+{% if not m.progresso %}<p>sem registro</p>
+{% else %}
+<table><tr><th>hora</th><th>etapa</th><th>resultado</th><th>avançou</th></tr>
+{% for p in m.progresso %}<tr><td>{{ p.hora }}</td><td>{{ p.etapa }}</td><td>{{ p.resultado }}</td><td>{{ p.avancou }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+</section>
+</main>
+</body>
+</html>

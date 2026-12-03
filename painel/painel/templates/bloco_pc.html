@@ -1,0 +1,18 @@
+{% from "_controle.html" import andamento as and_, botao %}
+<h2>{{ titulo }}</h2>
+<p>Modo jogo: <strong>{{ texto_mj }}</strong></p>
+<div class="controle">
+{{ botao("jogo", "Modo jogo (pausar a EVI)", hab.jogo) }}
+{{ botao("jogo_total", "Modo jogo total (fecha Docker e WSL)", hab.jogo_total) }}
+{{ botao("volta", "Voltar do modo jogo", hab.volta) }}
+<div class="acao-area"></div>
+{{ and_(andamento, ultima) }}
+</div>
+<p>Última verificação do monitor: {{ monitor }}</p>
+<h3>Eventos de estabilidade</h3>
+{% if not eventos %}<p>nenhum evento</p>
+{% else %}
+<table><tr><th>quando</th><th>evento</th><th>RAM</th></tr>
+{% for e in eventos %}<tr><td>{{ e.quando }}</td><td>{{ e.evento }}</td><td>{{ e.ram }}</td></tr>{% endfor %}
+</table>
+{% endif %}

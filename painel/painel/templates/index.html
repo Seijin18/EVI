@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-tema="{{ tema }}">
+<head>
+<meta charset="utf-8">
+<meta name="painel-token" content="{{ token }}">
+<title>Painel EVI</title>
+<link rel="stylesheet" href="/static/painel.css">
+<script src="/static/painel.js" defer></script>
+</head>
+<body>
+<header class="topo">
+<div class="marca-caixa">{{ marca("neutra", "EVI") }}</div>
+<div class="titulo"><h1>EVI</h1><span class="sub">painel local · só leitura, fora as ações de controle com confirmação</span></div>
+<div class="temas" role="group" aria-label="Tema">
+{% for valor, rotulo in [("auto", "Auto"), ("lua", "Lua · escuro"), ("toca", "Toca · claro")] %}
+<button type="button" data-tema="{{ valor }}" aria-pressed="{{ 'true' if tema == valor else 'false' }}">{{ rotulo }}</button>
+{% endfor %}
+</div>
+</header>
+<main>
+{% for b in blocos %}
+<section id="bloco-{{ b.nome }}" class="bloco" data-url="{{ b.url }}" data-intervalo="{{ b.intervalo }}">
+{{ b.html }}
+</section>
+{% endfor %}
+</main>
+</body>
+</html>
