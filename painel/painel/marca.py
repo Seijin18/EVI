@@ -1,7 +1,6 @@
 """A marca da EVI: o contorno do busto (orelhas, topete, queixo e gola), num quadro 64 x 64.
 
 O mesmo traço serve à página (SVG em linha) e à bandeja (desenhado com o Pillow).
-Traçado a partir de uma imagem de referência da Eevee; uso pessoal.
 """
 
 from __future__ import annotations
@@ -26,7 +25,7 @@ QUEIXO = (
     "L39.8 47.7 L42.7 44.9 L43.9 44.5 L45.8 44.5"
 )
 
-# Cor de cada estado da bandeja: o elemento de uma evolução (tons para fundo escuro).
+# Cor de cada estado da bandeja, nomeada por um elemento (tons para fundo escuro).
 CORES_ESTADO = {
     "verde": (79, 191, 139),      # folha: ok
     "amarelo": (245, 213, 71),    # raio: degradada

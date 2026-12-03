@@ -51,9 +51,9 @@ criar ícone.
 
 ## Ícone
 
-- **Forma:** o contorno do busto da Eevee (orelhas, topete, queixo e gola), em `painel\marca.py`.
+- **Forma:** o contorno de um busto (orelhas, topete, queixo e gola), em `painel\marca.py`.
   Traçado a partir de uma imagem de referência, para uso pessoal.
-- **Cor:** a de um elemento de evolução. Folha (verde) com `/health` ok, raio (amarelo) com
+- **Cor:** a de um elemento. Folha (verde) com `/health` ok, raio (amarelo) com
   `degraded`, fogo (laranja) com `down` ou sem resposta, psíquico (lilás) no modo jogo
   (`modo-jogo.json` existe) e água (azul) com uma ação em andamento.
 - **Saúde degradada é um aviso no status:** a dica, a linha "EVI" do menu e o bloco EVI mostram
