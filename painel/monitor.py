@@ -171,10 +171,13 @@ class Resumo:
 @dataclass
 class Hoje:
     atualizado: datetime | None = None
-    agenda: list[str] | None = None
+    # Texto inteiro de cada ferramenta (sem as linhas de link): a marca «externo» é aplicada
+    # sobre o texto todo na página, antes de quebrar em linhas (o conteúdo de terceiros pode
+    # ter quebra de linha, e aí os marcadores ficam em linhas separadas).
+    agenda: str | None = None
     agenda_n: int | None = None
-    tarefas: list[str] | None = None
-    lembretes: list[str] | None = None
+    tarefas: str | None = None
+    lembretes: str | None = None
     pendentes: list[dict] | None = None
     erros: dict = field(default_factory=dict)
 
@@ -189,10 +192,10 @@ def contar_eventos(texto: str) -> int | None:
     return n or None
 
 
-def _linhas(texto: str) -> list[str]:
-    # Sem links: linhas só com URL (ex.: link do evento) não entram na página.
-    return [ln.rstrip() for ln in texto.splitlines()
-            if ln.strip() and not re.match(r"^\s*https?://", ln)][:60]
+def sem_links(texto: str) -> str:
+    """Tira as linhas só com URL (ex.: link do evento): a página não mostra links."""
+    return "\n".join(ln.rstrip() for ln in texto.splitlines()
+                     if not re.match(r"^\s*https?://\S*\s*$", ln))
 
 
 _MOTIVO = {0: "EVI não respondeu", -1: "sem chave da EVI (EVI_API_KEY)", 401: "a EVI recusou a chave",
@@ -204,6 +207,9 @@ def motivo(status: int) -> str:
 
 
 class Monitor:
+    """As consultas (HTTP e docker) rodam FORA do lock; o lock só protege a troca dos valores
+    do cache. Assim resumo() (página, ícone, controle) nunca espera uma consulta lenta."""
+
     def __init__(self, cfg: Config, evi: Evi | None = None, docker: Docker | None = None,
                  relogio: Callable[[], float] = time.monotonic,
                  data_hoje: Callable[[], date] = leitores.hoje):
@@ -219,11 +225,13 @@ class Monitor:
         self.relogio = relogio
         self.data_hoje = data_hoje
         self.chamadas: Counter = Counter()
-        self._lock = threading.RLock()
+        self._lock = threading.Lock()
         self._lock_hoje = threading.Lock()
+        self._atualizando = False
         self.saude: dict | None = None
         self.metricas: dict | None = None
         self._saude_ts: float | None = None
+        self._saude_pronta = False
         self.docker_ok: bool | None = None
         self.containers: list[Container] | None = None
         self._docker_ts: float | None = None
@@ -245,37 +253,56 @@ class Monitor:
 
     def atualizar_rapido(self, forcar: bool = False) -> None:
         with self._lock:
-            if forcar or self._venceu(self._saude_ts, self.cfg.ttl_rapido):
-                self._saude_ts = self.relogio()
-                self.saude = self._consultar_saude()
-                if self.saude is not None and self.evi is not None and self.evi.tem_chave:
+            if self._atualizando:
+                return  # outra thread já está consultando
+            fazer_saude = forcar or self._venceu(self._saude_ts, self.cfg.ttl_rapido)
+            fazer_docker = forcar or self._venceu(self._docker_ts, self.cfg.ttl_rapido)
+            if not (fazer_saude or fazer_docker):
+                return
+            self._atualizando = True
+            agora = self.relogio()
+            if fazer_saude:
+                self._saude_ts = agora
+            if fazer_docker:
+                self._docker_ts = agora
+        try:
+            if fazer_saude:
+                saude = self._consultar_saude()
+                metricas = None
+                if saude is not None and self.evi is not None and self.evi.tem_chave:
                     self.chamadas["metrics"] += 1
-                    self.metricas = self.evi.metrics()
-                elif self.saude is None:
-                    self.metricas = None
-            if forcar or self._venceu(self._docker_ts, self.cfg.ttl_rapido):
-                self._consultar_docker()
+                    metricas = self.evi.metrics()
+                with self._lock:
+                    self.saude, self.metricas, self._saude_pronta = saude, metricas, True
+            if fazer_docker:
+                self._guardar_docker(*self._ler_docker())
+        finally:
+            with self._lock:
+                self._atualizando = False
 
-    def _consultar_docker(self) -> None:
-        self._docker_ts = self.relogio()
+    def _ler_docker(self) -> tuple[bool, list[Container] | None]:
         self.chamadas["docker_info"] += 1
-        self.docker_ok = self.docker.info()
-        if self.docker_ok:
+        ok = self.docker.info()
+        containers = None
+        if ok:
             self.chamadas["docker_ps"] += 1
-            self.containers = self.docker.ps()
-        else:
-            self.containers = None
+            containers = self.docker.ps()
+        return ok, containers
+
+    def _guardar_docker(self, ok: bool, containers: list[Container] | None) -> None:
+        with self._lock:
+            self.docker_ok, self.containers = ok, containers
+            self._docker_ts = self.relogio()
 
     def reavaliar_docker(self) -> None:
         """Reavaliação depois do "Sim" (fora do limite de 30 s)."""
-        with self._lock:
-            self._consultar_docker()
+        self._guardar_docker(*self._ler_docker())
 
     def saude_agora(self) -> dict | None:
         """Consulta direta, usada só na espera depois de um reiniciar."""
         s = self._consultar_saude()
         with self._lock:
-            self.saude, self._saude_ts = s, self.relogio()
+            self.saude, self._saude_ts, self._saude_pronta = s, self.relogio(), True
         return s
 
     def invalidar(self) -> None:
@@ -286,13 +313,31 @@ class Monitor:
     def pode_forcar(self) -> bool:
         return self._forcado_ts is None or self.relogio() - self._forcado_ts >= FORCAR_MIN_S
 
+    def _tomar_forca(self) -> bool:
+        """Limite dos pedidos de "Atualizar" (menu e página): um a cada FORCAR_MIN_S."""
+        with self._lock:
+            if not self.pode_forcar():
+                return False
+            self._forcado_ts = self.relogio()
+            return True
+
+    def forcar_atualizacao(self) -> bool:
+        """"Atualizar" do menu do ícone: tudo de novo, respeitando o limite mínimo."""
+        if not self._tomar_forca():
+            return False
+        self.atualizar_rapido(forcar=True)
+        self._buscar_hoje()
+        return True
+
     def atualizar_hoje(self, forcar: bool = False) -> None:
         if forcar:
-            if not self.pode_forcar():
+            if not self._tomar_forca():
                 return
-            self._forcado_ts = self.relogio()
         elif not self._venceu(self._hoje_ts, self.cfg.ttl_hoje):
             return
+        self._buscar_hoje()
+
+    def _buscar_hoje(self) -> None:
         if not self._lock_hoje.acquire(blocking=False):
             return
         try:
@@ -314,7 +359,7 @@ class Monitor:
                     self.chamadas[nome] += 1
                     status, texto = evi.ferramenta(nome, params)
                     if status == 200:
-                        setattr(novo, campo, _linhas(texto))
+                        setattr(novo, campo, sem_links(texto))
                         if campo == "agenda":
                             novo.agenda_n = contar_eventos(texto)
                     else:
@@ -337,7 +382,7 @@ class Monitor:
         with self._lock:
             saude, metricas = self.saude, self.metricas
             docker_ok, containers = self.docker_ok, self.containers
-            consultada = self._saude_ts is not None
+            consultada = self._saude_pronta
         hoje = self.hoje
         try:
             mj = leitores.modo_jogo(self.cfg)

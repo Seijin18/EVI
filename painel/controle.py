@@ -107,7 +107,7 @@ class Controle:
         if forcar:
             m.reavaliar_docker()
         elif m.docker_ok is None:
-            m.atualizar_rapido()
+            m.reavaliar_docker()  # ainda sem leitura do docker (início do painel)
         r = m.resumo()
         return estado_controle(False, r.docker_ok, r.rodando)
 
@@ -206,7 +206,14 @@ class Controle:
             except OSError as exc:
                 return False, f"falha: não consegui iniciar ({exc.__class__.__name__})"
             if not pedido.reiniciar:
-                rc = proc.wait()
+                try:
+                    rc = proc.wait(timeout=self.cfg.modo_jogo_timeout)
+                except subprocess.TimeoutExpired:
+                    # Não mata o script (como no "Sair"): só libera o painel e registra o PID.
+                    log.warning("ação %s passou de %.0f s: o painel deixa de esperar; o processo "
+                                "continua rodando (pid %s)", pedido.rotulo,
+                                self.cfg.modo_jogo_timeout, proc.pid)
+                    return False, "falha: tempo esgotado"
                 return (True, "ok") if rc == 0 else (False, f"falha: código de saída {rc}")
             try:
                 rc = proc.wait(timeout=self.cfg.restart_timeout)

@@ -107,6 +107,8 @@ na janela e em `logs\painel.log`; a saída dos comandos vai para `logs\acoes.log
 | Voltar do modo jogo | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Projetos\orquestrador\pc\modo-jogo.ps1 volta` |
 
 O `jogo` e o `volta` avisam pelo Telegram (comportamento do script). O `volta` pode levar ~7 min.
+O painel espera o script por até 15 min (`PAINEL_MODO_JOGO_TIMEOUT`); passado isso, marca
+"falha: tempo esgotado", libera as ações e registra o PID no log, sem matar o script.
 
 **Iniciar ou reiniciar a EVI** — um item só; o estado é avaliado nesta ordem:
 
@@ -163,11 +165,13 @@ Também nunca chama `whatsapp/deliver`, `list_recent_whatsapp_messages`,
 **Ritmo de chamadas** (ícone e janela usam o mesmo cache): `/health` e `/metrics` no máximo a cada
 30 s (fora a espera depois de um reiniciar); `docker info` e `docker ps` no máximo a cada 30 s
 (fora a reavaliação depois do "Sim"); cada ferramenta do Hoje e `/whatsapp/pending` no máximo a
-cada 5 min (fora "Atualizar", limitado a uma vez a cada 5 s).
+cada 5 min (fora "Atualizar", do menu ou da página, limitado a uma vez a cada 5 s). As consultas
+rodam fora do lock do cache: a página e o ícone nunca esperam uma consulta lenta.
 
 ## HTTP
 
 - `Host` diferente de `127.0.0.1:<porta>` ou `localhost:<porta>` → 400.
+- `GET /bloco/hoje?atualizar=1` (que chama a EVI) exige o token da página; sem ele, 403.
 - `POST /` → 405. Os únicos POST são os de controle (`/acao/<ação>/preparar` e
   `/acao/confirmar`): exigem o token da página (`X-Painel-Token`, gerado a cada processo) e
   `Origin: http://127.0.0.1:<porta>` (senão 403); devolvem 409 com outra ação em andamento.
@@ -186,6 +190,7 @@ cada 5 min (fora "Atualizar", limitado a uma vez a cada 5 s).
 | `PAINEL_LOGS_DIR` | `logs\` desta pasta | logs do painel |
 | `PAINEL_HOJE_FERRAMENTAS` | `1` | `0` desliga as consultas do Hoje por `/run-task` (diagnóstico) |
 | `PAINEL_RESTART_TIMEOUT`, `PAINEL_SAUDE_ESPERA`, `PAINEL_SAUDE_INTERVALO` | `180`, `180`, `5` | tempos do reiniciar (os testes reduzem) |
+| `PAINEL_MODO_JOGO_TIMEOUT` | `900` | quanto o painel espera o `modo-jogo.ps1` |
 
 ## Testes
 
@@ -197,7 +202,8 @@ Tudo roda contra falsos: `tests\falsos\modo-jogo-falso.ps1` (grava os argumentos
 `tests\falsos\docker_falso.py` (grava argumentos, pasta e ambiente; simula `info`, `ps` e
 `compose restart` com código de saída e atraso configuráveis) e `tests\falsos\evi_falsa.py`
 (servidor HTTP em 127.0.0.1 que conta as chamadas). Nenhum teste toca o script, o docker, a EVI
-ou o `.env` reais.
+ou o `.env` reais. O teste do `painel.js` roda o script num Edge headless com perfil temporário,
+contra um servidor local de teste (é pulado se o Edge não existir).
 
 ## Estrutura
 

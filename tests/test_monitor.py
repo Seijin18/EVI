@@ -160,6 +160,30 @@ def test_ritmo_de_chamadas(amb):
         m.atualizar_hoje(forcar=True)
     assert amb.evi_falsa.chamadas["task:list_tasks"] == antes + 1
 
+    # ... também pelo menu do ícone e pela página (?atualizar=1), que dividem o mesmo limite
+    from fastapi.testclient import TestClient
+
+    from painel.bandeja import Bandeja
+    from painel.web import criar_app
+    b = Bandeja(m, ctl, abrir=lambda: None, sair=lambda: None, confirmar=lambda t: False,
+                avisar=lambda t: None)
+    cliente = TestClient(criar_app(painel), base_url="http://127.0.0.1:8090")
+    rel.t += 10
+    h0, i0 = amb.evi_falsa.chamadas["/health"], m.chamadas["docker_info"]
+    t0, p0 = amb.evi_falsa.chamadas["task:list_tasks"], amb.evi_falsa.chamadas["/whatsapp/pending"]
+    for _ in range(10):
+        b._forcar_atualizacao()
+        assert cliente.get("/bloco/hoje?atualizar=1", headers={"X-Painel-Token": "t"}).status_code == 200
+    assert amb.evi_falsa.chamadas["/health"] - h0 == 1
+    assert m.chamadas["docker_info"] - i0 == 1
+    assert amb.evi_falsa.chamadas["task:list_tasks"] - t0 == 1
+    assert amb.evi_falsa.chamadas["/whatsapp/pending"] - p0 == 1
+    # sem o token da página, ?atualizar=1 é recusado e não chama a EVI
+    rel.t += 10
+    for _ in range(5):
+        assert cliente.get("/bloco/hoje?atualizar=1").status_code == 403
+    assert amb.evi_falsa.chamadas["task:list_tasks"] - t0 == 1
+
 
 def test_hoje_nao_chama_com_evi_fora(amb):
     amb.evi_falsa.responde = False

@@ -5,14 +5,21 @@
   var meta = document.querySelector('meta[name="painel-token"]');
   var token = meta ? meta.getAttribute("content") : "";
 
+  // Devolve true se trocou o conteúdo do bloco; false em erro (HTTP não 2xx ou rede).
   function recarregar(sec, extra) {
-    if (!extra && sec.querySelector(".confirmacao")) return; // não apaga uma confirmação aberta
-    fetch(sec.getAttribute("data-url") + (extra || ""), { cache: "no-store" })
+    if (!extra && sec.querySelector(".confirmacao")) return Promise.resolve(false); // não apaga uma confirmação aberta
+    var opcoes = { cache: "no-store" };
+    if (extra) opcoes.headers = { "X-Painel-Token": token }; // "atualizar" exige o token da página
+    return fetch(sec.getAttribute("data-url") + (extra || ""), opcoes)
       .then(function (r) { return r.ok ? r.text() : null; })
       .then(function (html) {
-        if (html !== null && (extra || !sec.querySelector(".confirmacao"))) sec.innerHTML = html;
+        if (html !== null && (extra || !sec.querySelector(".confirmacao"))) {
+          sec.innerHTML = html;
+          return true;
+        }
+        return false;
       })
-      .catch(function () {});
+      .catch(function () { return false; });
   }
 
   function recarregarControles() {
@@ -57,7 +64,9 @@
       recarregarControles();
     } else if (b.hasAttribute("data-atualizar") && sec) {
       b.disabled = true;
-      recarregar(sec, "?atualizar=1");
+      recarregar(sec, "?atualizar=1").then(function (trocou) {
+        if (!trocou) b.disabled = false; // erro: o botão volta a funcionar
+      });
     }
   });
 })();

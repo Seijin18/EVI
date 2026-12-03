@@ -9,7 +9,7 @@
 {% if h.erros[campo] %}<p class="falha">{{ h.erros[campo] }}</p>
 {% elif linhas is none %}<p>carregando…</p>
 {% elif not linhas %}<p>nada</p>
-{% else %}<ul class="texto">{% for l in linhas %}<li>{{ l | externo }}</li>{% endfor %}</ul>{% endif %}
+{% else %}<ul class="texto">{% for l in linhas | linhas_externo %}<li>{{ l }}</li>{% endfor %}</ul>{% endif %}
 {% endfor %}
 <h3>Esperando resposta no WhatsApp</h3>
 {% if h.erros.pendentes %}<p class="falha">{{ h.erros.pendentes }}</p>

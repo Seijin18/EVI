@@ -43,16 +43,36 @@ _EXT_RE = re.compile(r"«externo:([^»]{0,40})»(.*?)«/externo»", re.S)
 
 
 def marcar_externo(linha: str) -> Markup:
-    """Escapa a linha e marca os trechos «externo» como conteúdo de terceiros."""
-    partes: list[Any] = []
+    """Escapa uma linha e marca os trechos «externo» dela (para texto sem quebra de linha)."""
+    return Markup("").join(linhas_externo(linha)) if linha else Markup("")
+
+
+def linhas_externo(texto: str | None, maximo: int = 60) -> list[Markup]:
+    """Marca os trechos «externo» no texto INTEIRO e só depois quebra em linhas: o conteúdo de
+    terceiros com quebra de linha (marcadores em linhas separadas) continua marcado em cada linha."""
+    if not texto:
+        return []
+    pedacos: list[tuple[str, str | None]] = []  # (texto, fonte) — fonte None = texto da EVI
     pos = 0
-    for m in _EXT_RE.finditer(linha):
-        partes.append(escape(linha[pos:m.start()]))
-        partes.append(Markup('<span class="externo" title="conteúdo de terceiros ({})">{}</span>')
-                      .format(m.group(1), m.group(2)))
+    for m in _EXT_RE.finditer(texto):
+        pedacos.append((texto[pos:m.start()], None))
+        pedacos.append((m.group(2), m.group(1)))
         pos = m.end()
-    partes.append(escape(linha[pos:]))
-    return Markup("").join(partes)
+    pedacos.append((texto[pos:], None))
+    linhas: list[list[Any]] = [[]]
+    for trecho, fonte in pedacos:
+        for i, parte in enumerate(trecho.split("\n")):
+            if i:
+                linhas.append([])
+            if not parte:
+                continue
+            if fonte is None:
+                linhas[-1].append(escape(parte))
+            else:
+                linhas[-1].append(Markup('<span class="externo" title="conteúdo de terceiros ({})">{}</span>')
+                                  .format(fonte, parte))
+    out = [Markup("").join(ln) for ln in linhas]
+    return [ln for ln in out if str(ln).strip()][:maximo]
 
 
 def _horas(h: int) -> str:
@@ -73,6 +93,7 @@ class Painel:
         self.env = Environment(loader=FileSystemLoader(str(AQUI / "templates")), autoescape=True,
                                trim_blocks=True, lstrip_blocks=True)
         self.env.filters["externo"] = marcar_externo
+        self.env.filters["linhas_externo"] = linhas_externo
         self.env.filters["horas"] = _horas
 
     # ------------------------------------------------------------ contexto dos blocos
@@ -177,10 +198,14 @@ def criar_app(painel: Painel) -> FastAPI:
         return painel.pagina()
 
     @app.get("/bloco/{nome}", response_class=HTMLResponse)
-    def bloco(nome: str, atualizar: int = 0):
+    def bloco(nome: str, request: Request, atualizar: int = 0):
         if nome not in BLOCOS:
             return PlainTextResponse("bloco desconhecido", status_code=404)
         if nome == "hoje" and atualizar:
+            # "atualizar" chama a EVI: só com o token da página (e no máximo 1 vez a cada 5 s).
+            token = request.headers.get("x-painel-token", "")
+            if not hmac.compare_digest(token.encode(), painel.token.encode()):
+                return PlainTextResponse("proibido", status_code=403)
             painel.monitor.atualizar_hoje(forcar=True)
         return painel.bloco(nome)
 

@@ -37,6 +37,7 @@ class Config:
     ferramentas_hoje: bool = True
     # tempos (os testes reduzem por variável)
     restart_timeout: float = 180.0
+    modo_jogo_timeout: float = 900.0  # o volta leva até ~7 min
     saude_espera: float = 180.0
     saude_intervalo: float = 5.0
     ttl_rapido: float = 30.0
@@ -81,6 +82,7 @@ class Config:
             logs_dir=Path(env.get("PAINEL_LOGS_DIR") or (RAIZ / "logs")),
             ferramentas_hoje=(env.get("PAINEL_HOJE_FERRAMENTAS", "1") != "0"),
             restart_timeout=_num(env, "PAINEL_RESTART_TIMEOUT", 180.0),
+            modo_jogo_timeout=_num(env, "PAINEL_MODO_JOGO_TIMEOUT", 900.0),
             saude_espera=_num(env, "PAINEL_SAUDE_ESPERA", 180.0),
             saude_intervalo=_num(env, "PAINEL_SAUDE_INTERVALO", 5.0),
         )

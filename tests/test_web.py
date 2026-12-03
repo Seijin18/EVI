@@ -165,7 +165,8 @@ def test_atualizar_hoje(pilha, amb):
     amb.evi_falsa.ferramentas["list_tasks"] = "Tarefas abertas (1):\n• «externo:tarefa»Nova tarefa«/externo» — sem prazo"
     time.sleep(0.01)
     pilha.monitor._forcado_ts = None
-    assert "Nova tarefa" in pilha.cliente.get("/bloco/hoje?atualizar=1").text
+    assert "Nova tarefa" in pilha.cliente.get("/bloco/hoje?atualizar=1",
+                                              headers={"X-Painel-Token": "token-de-teste"}).text
     assert amb.evi_falsa.chamadas["task:list_tasks"] == antes + 1
 
 

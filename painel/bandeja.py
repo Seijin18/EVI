@@ -95,6 +95,7 @@ class Bandeja:
         self.icon = None
         self._assinatura = None
         self._dialogo = threading.Lock()
+        self._lock_icone = threading.Lock()
         controle.ao_mudar.append(self.atualizar)
 
     # ------------------------------------------------------------ ações
@@ -132,10 +133,10 @@ class Bandeja:
         else:
             threading.Thread(target=self.acionar, args=(acao,), daemon=True).start()
 
-    def _forcar_atualizacao(self) -> None:
-        self.monitor.atualizar_rapido(forcar=True)
-        self.monitor.atualizar_hoje(forcar=True)
+    def _forcar_atualizacao(self) -> bool:
+        feito = self.monitor.forcar_atualizacao()  # no máximo 1 vez a cada 5 s
         self.atualizar()
+        return feito
 
     def pedir_saida(self) -> bool:
         andamento = self.controle.em_andamento
@@ -167,21 +168,25 @@ class Bandeja:
         return out
 
     def atualizar(self) -> None:
-        if self.icon is None:
-            return
-        r = self.monitor.resumo()
-        hab = self.controle.habilitadas(r.modo_jogo is not None)
-        assinatura = (r.icone, r.dica(), tuple(r.linhas_menu()), r.rotulo, tuple(sorted(hab.items())))
-        if assinatura == self._assinatura:
-            return
-        try:
-            if self._assinatura is None or assinatura[0] != self._assinatura[0]:
-                self.icon.icon = desenhar(r.icone)
-            self.icon.title = r.dica()
-            self.icon.update_menu()
-            self._assinatura = assinatura
-        except Exception:  # noqa: BLE001
-            log.exception("falha ao atualizar o ícone")
+        # Chamado por várias threads (laço, fim de ação, menu): serializado, porque o pystray
+        # destrói e recria menu e ícone a cada atualização.
+        with self._lock_icone:
+            if self.icon is None:
+                return
+            r = self.monitor.resumo()
+            hab = self.controle.habilitadas(r.modo_jogo is not None)
+            dica = r.dica()
+            assinatura = (r.icone, dica, tuple(r.linhas_menu()), r.rotulo, tuple(sorted(hab.items())))
+            if assinatura == self._assinatura:
+                return
+            try:
+                if self._assinatura is None or assinatura[0] != self._assinatura[0]:
+                    self.icon.icon = desenhar(r.icone)
+                self.icon.title = dica
+                self.icon.update_menu()
+                self._assinatura = assinatura
+            except Exception:  # noqa: BLE001
+                log.exception("falha ao atualizar o ícone")
 
     def criar(self):
         import pystray
