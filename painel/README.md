@@ -16,7 +16,7 @@ roda sem um clique e uma confirmação do operador.
 Python 3.10 (`py -3.10`). As versões ficam fixas em `requirements.txt`.
 
 ```powershell
-cd C:\Projetos\evi-painel
+cd C:\Projetos\EVI\painel
 py -3.10 -m venv .venv
 .\.venv\Scripts\python -m pip install -r requirements.txt
 ```
@@ -37,7 +37,7 @@ Para conferir que saiu:
 
 ```powershell
 Get-NetTCPConnection -LocalPort 8090 -State Listen          # nada
-Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*evi-painel*' }   # nada
+Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*EVI\painel\painel.pyw*' }   # nada
 ```
 
 No Windows 11, um ícone novo costuma ir para a área de ícones ocultos (^). Arraste-o para a barra
@@ -145,11 +145,13 @@ O painel espera o script por até 15 min (`PAINEL_MODO_JOGO_TIMEOUT`); passado i
 
 - `GET /health` (sem chave);
 - `GET /metrics` e `GET /whatsapp/pending` (com `X-Api-Key`);
+- `GET /painel/whatsapp/pending` com `X-Painel-Key` (`EVI_PAINEL_KEY`): as pendências com o nome
+  do perfil (mostrado como `~Nome`) e o número mascarado; sem essa chave, cai em `/whatsapp/pending`.
 - `POST /run-task` só com a lista fechada `list_calendar_events`, `list_tasks` e
   `list_reminders` (qualquer outra ferramenta é recusada antes de sair do painel).
 
-A chave vem de `EVI_API_KEY` em `C:\Projetos\EVI\.env` (lida em memória, só essa variável e
-`EVI_API_URL`) e nunca aparece na página, na dica, no menu, nos logs nem no ambiente do filho.
+A chave vem de `EVI_API_KEY` em `C:\Projetos\EVI\.env` (lida em memória, só essa variável,
+`EVI_API_URL` e `EVI_PAINEL_KEY`) e nunca aparece na página, na dica, no menu, nos logs nem no ambiente do filho.
 
 **Arquivos (lista fechada, só leitura):**
 
