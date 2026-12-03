@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, HTTPException, Header
 from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import BaseModel, Field
 
-from auth import require_api_key_configured, verify_api_key
+from auth import require_api_key_configured, verify_api_key, verify_painel_key
 from graph import build_agent_graph
 from services.session_memory import drop_session_memory, get_session_memory
 from services.soft_fail import soft_fail
@@ -561,6 +561,26 @@ def whatsapp_pending(_: None = Depends(verify_api_key)):
         return body
     finally:
         api_audit.record("/whatsapp/pending", status, int((time.monotonic() - started) * 1000))
+
+
+@app.get("/painel/whatsapp/pending")
+def painel_whatsapp_pending(
+    _: None = Depends(verify_api_key), __: None = Depends(verify_painel_key)
+):
+    """The reply-debt facts plus each unsaved contact's sanitized profile name and a masked
+    number, for the local Windows painel only (SCN-ISO-09/10). Needs X-Api-Key AND X-Painel-Key;
+    the orchestrator's MCP never calls it. No LLM, no preview."""
+    from services import api_audit
+    from services.whatsapp_facts import painel_facts
+
+    started = time.monotonic()
+    status = 500
+    try:
+        body = painel_facts()
+        status = 200
+        return body
+    finally:
+        api_audit.record("/painel/whatsapp/pending", status, int((time.monotonic() - started) * 1000))
 
 
 @app.post("/whatsapp/deliver")

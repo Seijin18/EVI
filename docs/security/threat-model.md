@@ -369,6 +369,33 @@ Nenhum texto de terceiro atravessa para o cliente.
 - `/run-task` continua aceitando qualquer tool, inclusive as de leitura de texto do WhatsApp; o isolamento depende
   do cliente não chamá-las (E1, aceito; o MCP do orquestrador não as expõe).
 
+## 16. Nome de perfil só para o painel local (evi-painel-whatsapp-perfil)
+
+Revisão leve (task 2.1, 2026-12-03). Rota nova `GET /painel/whatsapp/pending` para o painel de bandeja do Windows
+(`painel/`), que mostra os dados direto ao usuário e não tem LLM. Sem porta nem container novo. Achados F69–F70 em
+[`findings.md`](findings.md).
+
+**Ativos.** A integridade da sessão do orquestrador (§15); o número de telefone dos contatos.
+
+**Atacantes.** Remetente que escreve instruções no próprio `pushName`; processo local (inclusive um agente com
+shell) com a `EVI_API_KEY`.
+
+**Controles implementados.**
+
+- Duas chaves: `X-Api-Key` e `X-Painel-Key` (`EVI_PAINEL_KEY`, mínimo 16 caracteres, comparação em tempo
+  constante). Sem `EVI_PAINEL_KEY` a rota responde 404.
+- `perfil` só sem nome salvo, saneado por `sanitize_contact_name`; rótulo com cara de instrução vira `null`, e o
+  painel o mostra como `«externo»` (escapado) e nunca o passa adiante.
+- `numero` mascarado (DDD e 4 últimos dígitos).
+- `/whatsapp/pending` (usada pelo MCP) não muda; o MCP não tem ferramenta para a rota nova; o orquestrador nega
+  ler o `.env` da EVI e comandos com `EVI_PAINEL_KEY` ou `painel/whatsapp`.
+- Uma linha por chamada em `api_tools.jsonl`, sem valores.
+
+**Riscos residuais.**
+
+- `EVI_PAINEL_KEY` fica no mesmo `.env` que a `EVI_API_KEY`: um agente com shell na mesma conta pode lê-la por um
+  caminho que as regras de negação não pegam (F69).
+
 ## Hipóteses da revisão (2.3) — resultados
 
 Validadas em 2026-10-13 (task 2.3); evidência detalhada em [`findings.md`](findings.md).

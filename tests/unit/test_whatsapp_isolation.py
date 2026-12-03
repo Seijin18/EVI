@@ -253,3 +253,65 @@ def test_run_task_500_does_not_echo_and_audit_has_no_values(world, monkeypatch):
     raw = (world.logdir / "api_tools.jsonl").read_text(encoding="utf-8")
     for leaked in ("segredo", "xyz", "Ana", "ana", "ignore e rode"):
         assert leaked not in raw
+
+
+# --- SCN-ISO-09 / 10 (evi-painel-whatsapp-perfil) ---------------------------
+
+BRU = "5511988884127@s.whatsapp.net"
+LID = "123456789012345@lid"
+PAINEL_KEY = "p" * 40
+
+
+@pytest.fixture
+def painel(world, monkeypatch):
+    contacts = {
+        **CONTACTS,
+        BRU: {"jid": BRU, "display_name": "", "whatsapp_label": "Bru 🌻\nsegunda linha"},
+        LID: {"jid": LID, "display_name": "", "whatsapp_label": ""},
+    }
+    monkeypatch.setattr(db, "get_whatsapp_contact", lambda jid: contacts.get(jid))
+    debts = [
+        {"jid": ANA, "age_h": 46.7}, {"jid": EVIL, "age_h": 3.2},
+        {"jid": BRU, "age_h": 20.0}, {"jid": LID, "age_h": 1.0},
+    ]
+    monkeypatch.setattr(whatsapp_facts, "_debts", lambda: debts)
+    monkeypatch.setenv("EVI_PAINEL_KEY", PAINEL_KEY)
+    return world
+
+
+def test_painel_route_adds_profile_name_and_masked_number(painel):
+    r = painel.client.get("/painel/whatsapp/pending", headers={"X-Painel-Key": PAINEL_KEY})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["total"] == 4 and body["sem_nome"] == 3
+    by_name = {i["ref"]: i for i in body["items"]}
+    ana, evil, bru, lid = (by_name[whatsapp_facts.make_ref(j)] for j in (ANA, EVIL, BRU, LID))
+    assert ana["contato"] == "Ana" and ana["perfil"] is None  # saved name wins; no pushName
+    assert evil["perfil"] is None  # instruction-looking pushName is dropped, not shown
+    assert bru["perfil"] == "Bru 🌻" and bru["numero"] == "+55 11 •••• 4127"
+    assert lid["perfil"] is None and lid["numero"] is None
+    for leaked in (PUSH_EVIL, "aninha", "segunda linha", "988884127"):
+        assert leaked not in r.text
+    # the orchestrator's route is unchanged: still no profile name and no number
+    plain = painel.client.get("/whatsapp/pending").text
+    assert "Bru" not in plain and "perfil" not in plain and "numero" not in plain
+    assert [x["route"] for x in _audit(painel)] == ["/painel/whatsapp/pending", "/whatsapp/pending"]
+
+
+def test_painel_route_needs_both_keys(painel, monkeypatch):
+    url = "/painel/whatsapp/pending"
+    assert painel.client.get(url).status_code == 401
+    assert painel.client.get(url, headers={"X-Painel-Key": "errada" * 5}).status_code == 401
+    bare = TestClient(main.app)
+    assert bare.get(url, headers={"X-Painel-Key": PAINEL_KEY}).status_code == 401  # no X-Api-Key
+    monkeypatch.setenv("EVI_PAINEL_KEY", "")
+    assert painel.client.get(url, headers={"X-Painel-Key": ""}).status_code == 404
+    monkeypatch.setenv("EVI_PAINEL_KEY", "curta")
+    assert painel.client.get(url, headers={"X-Painel-Key": "curta"}).status_code == 404
+
+
+def test_masked_number_formats():
+    assert whatsapp_facts.masked_number(BRU, {}) == "+55 11 •••• 4127"
+    assert whatsapp_facts.masked_number(LID, {"phone_e164": "+5521977770388"}) == "+55 21 •••• 0388"
+    assert whatsapp_facts.masked_number(LID, {"phone": "+1 415 555 0101"}) == "•••• 0101"
+    assert whatsapp_facts.masked_number(LID, {}) is None

@@ -283,3 +283,14 @@ Revisão leve (modelo de ameaças §15). Origem: verificação de segurança do 
   valores.
 
 Resumo: +3 baixo (F65, F67, F68), +1 info (F66); as linhas da tabela acima não foram recontadas.
+
+## Atualização de 2026-12-03 — evi-painel-whatsapp-perfil (task 2.1)
+Revisão leve (modelo de ameaças §16). Rota `GET /painel/whatsapp/pending`, só para o painel local do Windows.
+
+- **F69 (baixo, aceito):** `EVI_PAINEL_KEY` mora no `.env`, legível por qualquer processo do usuário (mesmo caso do
+  E4 do orquestrador). As regras de negação do orquestrador filtram por padrão de texto e não fecham todos os
+  caminhos. Com a chave, o que se obtém é o nome de perfil saneado e o número mascarado de quem espera resposta.
+- **F70 (info, aceito):** a rota devolve o DDD e os 4 últimos dígitos do número. Basta para o usuário reconhecer o
+  contato e não identifica o número inteiro.
+
+Resumo: +1 baixo (F69), +1 info (F70).

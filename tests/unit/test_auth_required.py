@@ -30,6 +30,7 @@ PROTECTED = [
     ("post", "/insight", {}),
     ("post", "/notify", {"text": "oi", "source": "teste"}),
     ("get", "/whatsapp/pending", None),
+    ("get", "/painel/whatsapp/pending", None),
     ("post", "/whatsapp/deliver", {"modo": "resumo"}),
     ("post", "/chat", {"message": "hi"}),
     ("post", "/run-task", {"task": "nope", "params": {}}),

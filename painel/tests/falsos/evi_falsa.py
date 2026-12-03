@@ -1,4 +1,5 @@
-"""EVI FALSA: servidor HTTP em 127.0.0.1 com /health, /metrics, /whatsapp/pending e /run-task.
+"""EVI FALSA: servidor HTTP em 127.0.0.1 com /health, /metrics, /whatsapp/pending,
+/painel/whatsapp/pending e /run-task.
 
 Conta as chamadas por rota e guarda os cabeçalhos X-Api-Key recebidos.
 """
@@ -38,6 +39,14 @@ class EviFalsa:
         self.pendentes = {"items": [{"ref": "c0123456789", "contato": "Fulano Contato", "ha_horas": 5},
                                     {"ref": "cabcdefabcd", "contato": None, "ha_horas": 30}],
                           "total": 2, "sem_nome": 1}
+        self.chave_painel: str | None = None  # None = a rota do painel não existe (404)
+        self.pendentes_painel = {"items": [
+            {"ref": "c0123456789", "contato": "Fulano Contato", "perfil": None, "numero": None, "ha_horas": 5},
+            {"ref": "cabcdefabcd", "contato": None, "perfil": "Bru <b>flor</b>", "numero": "+55 11 •••• 4127", "ha_horas": 30},
+            {"ref": "c1111111111", "contato": None, "perfil": None, "numero": "•••• 0101", "ha_horas": 2},
+            {"ref": "c2222222222", "contato": None, "perfil": None, "numero": "11999990000", "ha_horas": 1}],
+            "total": 4, "sem_nome": 3}
+        self.chaves_painel: list[str] = []
         self.redirecionar: str | None = None
         falsa = self
 
@@ -77,6 +86,15 @@ class EviFalsa:
                     self._enviar(200, METRICAS, "text/plain")
                 elif rota == "/whatsapp/pending":
                     self._enviar(200, json.dumps(falsa.pendentes))
+                elif rota == "/painel/whatsapp/pending":
+                    recebida = self.headers.get("X-Painel-Key") or ""
+                    falsa.chaves_painel.append(recebida)
+                    if falsa.chave_painel is None:
+                        self._enviar(404, "{}")
+                    elif recebida != falsa.chave_painel:
+                        self._enviar(401, "{}")
+                    else:
+                        self._enviar(200, json.dumps(falsa.pendentes_painel))
                 elif rota == "/run-task":
                     tarefa = (corpo or {}).get("task", "")
                     falsa.chamadas["task:" + tarefa] += 1

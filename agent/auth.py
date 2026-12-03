@@ -47,3 +47,19 @@ def verify_api_key(x_api_key: str | None = Header(default=None)) -> None:
         x_api_key.encode("utf-8"), expected.encode("utf-8")
     ):
         raise HTTPException(status_code=401, detail="Invalid API key")
+
+
+def painel_key_expected() -> str:
+    return os.getenv("EVI_PAINEL_KEY", "").strip()
+
+
+def verify_painel_key(x_painel_key: str | None = Header(default=None)) -> None:
+    """Second key, only for the local Windows painel (SCN-ISO-10). Without EVI_PAINEL_KEY the
+    route does not exist (404); a wrong or missing key is 401. Used on top of verify_api_key."""
+    expected = painel_key_expected()
+    if len(expected) < MIN_KEY_LENGTH:
+        raise HTTPException(status_code=404, detail="Not Found")
+    if not x_painel_key or not hmac.compare_digest(
+        x_painel_key.encode("utf-8"), expected.encode("utf-8")
+    ):
+        raise HTTPException(status_code=401, detail="Invalid painel key")
