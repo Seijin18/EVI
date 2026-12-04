@@ -220,9 +220,11 @@ def run_probe() -> dict:
     for check, fn in _checks():
         started = time.perf_counter()
         out = _run_check(fn, day)
-        if not out.ok and check != "telegram":
+        if not out.ok:
             # One retry: an OAuth access token can expire seconds before Windmill
-            # refreshes it (seen at 06:30 with a 401 that was gone a minute later).
+            # refreshes it (seen at 06:30 with a 401 that was gone a minute later), and
+            # the Docker Desktop network drops a TLS connection to Telegram now and then
+            # (SSL EOF at 06:30 put "Telegram fora" in a briefing delivered by Telegram).
             time.sleep(float(os.getenv("EVI_PROBE_RETRY_SEC", "20")))
             out = _run_check(fn, day)
         ms = int((time.perf_counter() - started) * 1000)

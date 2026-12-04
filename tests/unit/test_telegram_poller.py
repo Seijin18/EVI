@@ -21,8 +21,11 @@ from services import telegram_poller as tp  # noqa: E402
 @pytest.fixture(autouse=True)
 def _fast(monkeypatch):
     monkeypatch.setattr(tp.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(tp, "_last_reachable_mark", None)
+    cleared = []
+    monkeypatch.setattr("db.clear_source_down", lambda s: cleared.append(s) or False)
     tp._stop.clear()
-    yield
+    yield cleared
     tp._stop.set()
 
 
@@ -179,6 +182,43 @@ def test_offset_advances_past_processed_updates(monkeypatch):
     )
     tp._poll_loop("TOK", MagicMock())
     assert offsets == [0, 43], "offset must be highest update_id + 1"
+
+
+def test_answered_poll_clears_a_stale_telegram_outage(monkeypatch, _fast):
+    """getUpdates answering proves the bot is reachable; a failed probe must not linger."""
+    _run_loop_once(monkeypatch, [{"update_id": 1}])
+    assert _fast == ["telegram"]
+
+
+def test_reachable_mark_is_throttled(monkeypatch, _fast):
+    clock = iter([1000.0, 1001.0, 1000.0 + tp.REACHABLE_MARK_SEC + 1])
+    monkeypatch.setattr(tp.time, "monotonic", lambda: next(clock))
+    tp._note_reachable()
+    tp._note_reachable()
+    tp._note_reachable()
+    assert _fast == ["telegram", "telegram"]
+
+
+def test_reachable_mark_never_raises(monkeypatch):
+    def boom(_s):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr("db.clear_source_down", boom)
+    failures = []
+    monkeypatch.setattr("services.soft_fail.soft_fail", lambda ctx, exc: failures.append(ctx))
+    tp._note_reachable()
+    assert failures == ["telegram_poller.note_reachable"]
+
+
+def test_failed_poll_does_not_clear_the_outage(monkeypatch, _fast):
+    def _fetch(*a, **k):
+        tp._stop.set()
+        raise OSError("Network is unreachable")
+
+    monkeypatch.setattr(tp, "delete_webhook", lambda *a, **k: True)
+    monkeypatch.setattr(tp, "fetch_updates", _fetch)
+    tp._poll_loop("TOK", MagicMock())
+    assert _fast == []
 
 
 def test_loop_deletes_the_webhook_before_polling(monkeypatch):

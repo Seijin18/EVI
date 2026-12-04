@@ -1850,6 +1850,21 @@ def record_source(source: str, ok: bool, reason: str | None = None, now=None) ->
         conn.commit()
 
 
+def clear_source_down(source: str) -> bool:
+    """Mark a source ok only if it is recorded as down; never creates a row.
+    Returns True when a stale outage was cleared."""
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE source_status SET ok = true, reason = NULL, down_since = NULL, "
+                "checked_at = now() WHERE source = %s AND NOT ok",
+                (source,),
+            )
+            cleared = cur.rowcount > 0
+        conn.commit()
+    return cleared
+
+
 def list_sources_down() -> List[Dict[str, Any]]:
     """Sources whose last check failed, oldest outage first."""
     with _conn() as conn:

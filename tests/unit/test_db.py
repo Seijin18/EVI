@@ -568,6 +568,17 @@ def test_record_source_first_fail_sets_down_since():
     assert r["down_since"] is not None and r["ok"] is False
 
 
+def test_clear_source_down_only_touches_a_down_row():
+    import db
+
+    src = f"src-{_uid()}"
+    assert db.clear_source_down(src) is False  # no row: nothing created
+    db.record_source(src, False, "http_error")
+    assert db.clear_source_down(src) is True
+    assert not any(r["source"] == src for r in db.list_sources_down())
+    assert db.clear_source_down(src) is False  # already ok
+
+
 # --- briefing_log (evi-morning-briefing) ---------------------------------------
 
 

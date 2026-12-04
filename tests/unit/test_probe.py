@@ -199,6 +199,25 @@ def test_telegram_failure_recorded_not_notified(env, monkeypatch):
     assert env.sent == [] and env.failures == ["telegram"]
 
 
+def test_telegram_transient_failure_is_retried(env, monkeypatch):
+    """One dropped TLS connection at 06:30 must not mark Telegram down for the day."""
+    env.install({})
+    calls = []
+
+    def flaky(token, method, params=None):
+        calls.append(method)
+        if len(calls) == 1:
+            raise OSError("[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol")
+        return {"ok": True}
+
+    monkeypatch.setattr("services.telegram_poller._api_get", flaky)
+    out = probe.run_probe()
+    assert calls == ["getMe", "getMe"]
+    assert out["checks"]["telegram"]["ok"] is True
+    assert ("telegram", True, None) in env.db.sources
+    assert env.failures == []
+
+
 def test_failed_send_is_not_marked_notified(env, monkeypatch):
     env.install({"summarize_inbox": OAUTH_ERR})
     monkeypatch.setattr("services.telegram_notify.send_telegram_message", lambda t, chat_id=None: False)

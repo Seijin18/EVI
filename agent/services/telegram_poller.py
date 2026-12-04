@@ -22,6 +22,28 @@ ALLOWED_UPDATES = ["message", "callback_query", "message_reaction"]  # buttons; 
 _stop = threading.Event()
 _thread: Optional[threading.Thread] = None
 
+REACHABLE_MARK_SEC = 600  # at most one source_status write per 10 min of healthy polling
+_last_reachable_mark: Optional[float] = None
+
+
+def _note_reachable() -> None:
+    """A getUpdates that answered proves the bot is reachable: clear a stale
+    "Telegram fora" left by one failed daily probe. Throttled; never raises."""
+    global _last_reachable_mark
+    now = time.monotonic()
+    if _last_reachable_mark is not None and now - _last_reachable_mark < REACHABLE_MARK_SEC:
+        return
+    _last_reachable_mark = now
+    try:
+        import db
+
+        if db.clear_source_down("telegram"):
+            logger.info("telegram reachable again; source_status cleared")
+    except Exception as exc:
+        from services.soft_fail import soft_fail
+
+        soft_fail("telegram_poller.note_reachable", exc)
+
 
 def _api_get(token: str, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     qs = urllib.parse.urlencode({k: v for k, v in (params or {}).items() if v is not None})
@@ -105,6 +127,7 @@ def _poll_loop(
     while not _stop.is_set():
         try:
             updates = fetch_updates(token, offset=offset, timeout=30)
+            _note_reachable()
             for update in updates:
                 uid = update.get("update_id")
                 if uid is not None:
