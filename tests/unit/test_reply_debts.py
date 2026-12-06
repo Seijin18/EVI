@@ -280,8 +280,120 @@ def test_tools_empty_and_listing(monkeypatch):
         lambda **k: [{"jid": "b@s.whatsapp.net", "name": "Fulana", "since": None,
                       "age_h": 6.2, "preview": "manda o orçamento?"}],
     )
+    monkeypatch.setattr(reply_debt_tools, "_save_list", lambda jids: None)
     out = reply_debt_tools.list_reply_debts.invoke({})
-    assert out.startswith("Fulana — há 6 h: «externo:whatsapp»") and "«/externo»" in out
+    assert out.startswith("1. Fulana — há 6 h: «externo:whatsapp»") and "«/externo»" in out
+
+
+class _SnapDb:
+    """db stub: snapshots newest first, acknowledgements recorded."""
+
+    def __init__(self):
+        self.snaps: list[dict] = []
+        self.acked: list[str] = []
+
+    def init_db(self):
+        pass
+
+    def acknowledge(self, jid, ts):
+        self.acked.append(jid)
+
+    def save_tool_snapshot(self, sid, name, payload):
+        from datetime import datetime, timezone
+
+        self.snaps.insert(0, {"tool_name": name, "payload": payload,
+                              "created_at": str(datetime.now(timezone.utc))})
+
+    def load_tool_snapshots(self, sid, limit=5):
+        return self.snaps[:limit]
+
+
+def _listed_debts(*pairs):
+    return [{"jid": j, "name": n, "since": None, "age_h": 30.0, "preview": "oi?"} for j, n in pairs]
+
+
+def test_numbers_after_a_fresh_list_refer_to_that_list_not_the_briefing(monkeypatch):
+    """The 2026-12-05 bug: «dispensa 1,2,3» right after the list acknowledged the
+    briefing's items 1-3 (other people) and the listed ones kept coming back."""
+    from tools import reply_debt_tools
+
+    fake = _SnapDb()
+    monkeypatch.setitem(sys.modules, "db", fake)
+    monkeypatch.setattr(reply_debt_tools, "_session_id", lambda: "telegram-1")
+    fake.save_tool_snapshot("telegram-1", "morning_briefing",
+                            {"refs": {"1": "reply_debt:x@s.whatsapp.net"}})
+    listed = _listed_debts(("p@s.whatsapp.net", "Peruzzo"), ("i@s.whatsapp.net", "Isadora"))
+    monkeypatch.setattr("services.reply_debts.list_debts", lambda **k: listed)
+    reply_debt_tools.list_reply_debts.invoke({})
+    out = reply_debt_tools.dismiss_reply_debt.invoke({"briefing_items": [1, 2, 7]})
+    assert fake.acked == ["p@s.whatsapp.net", "i@s.whatsapp.net"]
+    assert "Peruzzo e Isadora" in out and "item 7 não existe na última lista (ela vai de 1 a 2)" in out
+
+
+def test_numbers_after_a_newer_briefing_refer_to_the_briefing(monkeypatch):
+    from tools import reply_debt_tools
+
+    fake = _SnapDb()
+    monkeypatch.setitem(sys.modules, "db", fake)
+    monkeypatch.setattr(reply_debt_tools, "_session_id", lambda: "telegram-1")
+    fake.save_tool_snapshot("telegram-1", "reply_debt_list", {"jids": ["p@s.whatsapp.net"]})
+    fake.save_tool_snapshot("telegram-1", "morning_briefing", {})
+    monkeypatch.setattr(
+        "services.briefing.resolve_briefing_items",
+        lambda nums, session_id=None, kind="commitment": (["x@s.whatsapp.net"], []),
+    )
+    monkeypatch.setattr("services.reply_debts.list_debts", lambda **k: [])
+    reply_debt_tools.dismiss_reply_debt.invoke({"briefing_items": [1]})
+    assert fake.acked == ["x@s.whatsapp.net"]
+
+
+def test_an_old_list_does_not_answer_for_numbers(monkeypatch):
+    from tools import reply_debt_tools
+
+    fake = _SnapDb()
+    fake.snaps = [{"tool_name": "reply_debt_list", "payload": {"jids": ["p@s.whatsapp.net"]},
+                   "created_at": "2026-01-01 00:00:00+00:00"}]
+    monkeypatch.setitem(sys.modules, "db", fake)
+    monkeypatch.setattr(reply_debt_tools, "_session_id", lambda: "telegram-1")
+    assert reply_debt_tools._last_list() is None
+
+
+def test_dismiss_all_acknowledges_every_pending_debt_and_names_them(monkeypatch):
+    from tools import reply_debt_tools
+
+    fake = _SnapDb()
+    monkeypatch.setitem(sys.modules, "db", fake)
+    pending = _listed_debts(*[(f"{i}@s.whatsapp.net", f"Pessoa{i}") for i in range(10)])
+    seen_limits = []
+
+    def list_debts(**k):
+        seen_limits.append(k.get("limit"))
+        return pending
+
+    monkeypatch.setattr("services.reply_debts.list_debts", list_debts)
+    out = reply_debt_tools.dismiss_reply_debt.invoke({"all_pending": True})
+    assert fake.acked == [d["jid"] for d in pending]
+    assert seen_limits[0] == reply_debt_tools.ALL_LIMIT
+    assert out.startswith("Ok, Pessoa0, Pessoa1") and "Pessoa7 e mais 2 não aparecem" in out
+    monkeypatch.setattr("services.reply_debts.list_debts", lambda **k: [])
+    assert "nada para dispensar" in reply_debt_tools.dismiss_reply_debt.invoke({"all_pending": True})
+
+
+def test_dismiss_several_names_reports_who_and_what_failed(monkeypatch):
+    from tools import reply_debt_tools
+
+    fake = _SnapDb()
+    monkeypatch.setitem(sys.modules, "db", fake)
+    monkeypatch.setattr("services.reply_debts.list_debts", lambda **k: [])
+    known = {"Ana": ("a@s.whatsapp.net", "Ana"), "Bruno": ("b@s.whatsapp.net", "Bruno")}
+    monkeypatch.setattr(
+        "services.contact_filesystem.resolve_contact_for_query",
+        lambda q: (known[q], "") if q in known else (None, f"não achei {q}"),
+    )
+    out = reply_debt_tools.dismiss_reply_debt.invoke({"names": ["Ana", "Zé", "Bruno"]})
+    assert fake.acked == ["a@s.whatsapp.net", "b@s.whatsapp.net"]
+    assert out == "Ok, Ana e Bruno não aparecem mais como pendentes de resposta.\nnão achei Zé"
+    assert reply_debt_tools.dismiss_reply_debt.invoke({}).startswith("Informe o contato")
 
 
 def test_dismiss_tool_resolves_name_and_acknowledges(monkeypatch):
