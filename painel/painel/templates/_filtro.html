@@ -1,0 +1,22 @@
+{#- Filtro de uma tabela por um campo: botões com a contagem; o painel.js esconde as linhas. -#}
+{%- set FECHADOS = ["feita", "feito", "concluída", "concluida", "concluído", "concluido", "cancelada", "cancelado", "recusada", "descartada", "arquivada"] -%}
+
+{%- macro filtros(itens, campo, rotulo) -%}
+{%- set todos_grupos = itens | groupby(campo) -%}
+{#- Com mais de 8 valores, ficam os 6 com mais linhas ("todos" e "em aberto" cobrem o resto). -#}
+{%- set grupos = todos_grupos if todos_grupos | length <= 8 else todos_grupos | maiores(6) -%}
+{%- if todos_grupos | length > 1 -%}
+{%- set abertos = itens | rejectattr(campo, "in", FECHADOS) | list | length -%}
+<div class="filtros" role="group" aria-label="Filtrar por {{ rotulo }}">
+<button type="button" class="chip" data-filtrar="" aria-pressed="true">todos <span class="sub">{{ itens | length }}</span></button>
+{%- if 0 < abertos < itens | length %}
+<button type="button" class="chip" data-filtrar="@aberto" aria-pressed="false">em aberto <span class="sub">{{ abertos }}</span></button>
+{%- endif %}
+{%- for g in grupos %}
+<button type="button" class="chip" data-filtrar="{{ g.grouper }}" aria-pressed="false">{{ g.grouper or "—" }} <span class="sub">{{ g.list | length }}</span></button>
+{%- endfor %}
+</div>
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro linha(valor) %} data-valor="{{ valor }}"{% if valor not in FECHADOS %} data-aberto="1"{% endif %}{% endmacro -%}

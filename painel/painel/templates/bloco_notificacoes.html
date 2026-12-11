@@ -1,7 +1,9 @@
+{% from "_filtro.html" import filtros, linha %}
 <h2>{{ titulo }}</h2>
 {% if not notificacoes %}<p>nenhuma notificação</p>
 {% else %}
+{{ filtros(notificacoes, "origem", "origem") }}
 <table><tr><th>hora</th><th>origem</th><th>caracteres</th><th>entregue</th><th>status</th></tr>
-{% for n in notificacoes %}<tr><td>{{ n.hora }}</td><td>{{ n.origem }}</td><td>{{ n.chars }}</td><td class="{{ 'ok' if n.entregue == 'sim' else 'falha' }}">{{ n.entregue }}</td><td>{{ n.status }}</td></tr>{% endfor %}
+{% for n in notificacoes %}<tr{{ linha(n.origem) }}><td class="fixo">{{ n.hora }}</td><td>{{ n.origem }}</td><td class="fixo">{{ n.chars | milhar }}</td><td class="{{ 'ok' if n.entregue == 'sim' else 'falha' }}">{{ n.entregue }}</td><td class="fixo">{{ n.status }}</td></tr>{% endfor %}
 </table>
 {% endif %}

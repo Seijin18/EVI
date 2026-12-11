@@ -27,11 +27,11 @@
 {% endif %}
 <h3>Métricas</h3>
 {% if r.metricas %}
-<p>Requisições: {{ r.metricas.requisicoes if r.metricas.requisicoes is not none else '—' }} · Turnos: {{ r.metricas.turnos if r.metricas.turnos is not none else '—' }} · Latência média: {{ (r.metricas.latencia_ms ~ ' ms') if r.metricas.latencia_ms is not none else '—' }}</p>
+<p class="numeros">Requisições: {{ r.metricas.requisicoes | milhar }} · Turnos: {{ r.metricas.turnos | milhar }} · Latência média: {{ r.metricas.latencia_ms | duracao_ms }}</p>
 {% else %}<p>sem métricas</p>{% endif %}
 <h3>Últimas chamadas à API (api_tools.jsonl)</h3>
 {% if api_tools %}
 <table><tr><th>hora</th><th>rota</th><th>status</th><th>ms</th></tr>
-{% for l in api_tools %}<tr><td>{{ l.hora }}</td><td>{{ l.rota }}</td><td>{{ l.status }}</td><td>{{ l.ms }}</td></tr>{% endfor %}
+{% for l in api_tools %}<tr><td class="fixo">{{ l.hora }}</td><td>{{ l.rota }}</td><td class="fixo">{{ l.status }}</td><td class="fixo">{{ l.ms | milhar }}</td></tr>{% endfor %}
 </table>
 {% else %}<p>nenhuma chamada registrada</p>{% endif %}

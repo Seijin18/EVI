@@ -14,11 +14,12 @@ TITULO = "Painel EVI"
 
 
 class Janela:
-    def __init__(self, url: str):
+    def __init__(self, url: str, icone=None):
         import webview
 
         self._webview = webview
         self.url = url
+        self.icone = str(icone) if icone else None  # .ico da barra de tarefas e da barra de título
         self.saindo = False
         self.visivel = False
         self.window = webview.create_window(TITULO, url, hidden=True, width=1320, height=880,
@@ -59,4 +60,4 @@ class Janela:
 
     def rodar(self, ao_iniciar=None) -> None:
         """Bloqueia a thread principal até a janela ser destruída."""
-        self._webview.start(ao_iniciar, private_mode=True)
+        self._webview.start(ao_iniciar, private_mode=True, icon=self.icone)

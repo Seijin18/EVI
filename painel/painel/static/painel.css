@@ -69,6 +69,7 @@ header.topo {
 :root[data-tema="lua"] .marca-caixa, :root:not([data-tema]) .marca-caixa { border-color: var(--destaque); }
 @media (prefers-color-scheme: dark) { :root[data-tema="auto"] .marca-caixa { border-color: var(--destaque); } }
 .marca-caixa .marca { width: var(--marca-tam); height: var(--marca-tam); }
+.marca-caixa .marca .contorno { stroke: var(--destaque); }
 .titulo { display: flex; flex-direction: column; min-width: 0; }
 header.topo h1 { margin: 0; font: 700 22px/1.2 var(--fonte-titulo); letter-spacing: 0.02em; }
 .temas { margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px; }
@@ -78,8 +79,6 @@ header.topo h1 { margin: 0; font: 700 22px/1.2 var(--fonte-titulo); letter-spaci
 .marca { display: inline-block; vertical-align: middle; width: 22px; height: 22px; flex-shrink: 0; }
 .marca path { fill: none; stroke-linejoin: round; stroke-linecap: round; }
 .marca .contorno { stroke: var(--marca-cor); stroke-width: 4; }
-.marca .queixo { stroke: var(--marca-detalhe); stroke-width: 3.4; }
-.marca[class*="estado-"] .queixo { stroke: currentColor; opacity: .75; }
 .marca[class*="estado-"] .contorno { stroke: currentColor; }
 .marca.estado-verde { color: var(--folha); }
 .marca.estado-amarelo { color: var(--raio); }
@@ -106,6 +105,10 @@ table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th { text-align: left; padding: 4px 8px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--suave); border-bottom: 1px solid var(--borda); }
 td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--borda); vertical-align: top; }
 tr:last-child td { border-bottom: 0; }
+/* tempos, números e status não quebram de linha nem dançam quando mudam */
+.fixo { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.numeros { font-variant-numeric: tabular-nums; }
+bdi { unicode-bidi: isolate; }
 
 .sub, .nota { color: var(--suave); font-size: 12px; font-weight: normal; letter-spacing: 0; text-transform: none; }
 .ok, .verde { color: var(--folha); }
@@ -129,6 +132,11 @@ button:disabled { opacity: .45; cursor: default; }
 button[data-acao="evi"], button[data-confirmar] { background: var(--principal); color: var(--principal-texto); border-color: var(--principal-borda); }
 button.mini { font-size: 11px; min-height: 24px; padding: 0 8px; margin-left: auto; }
 .confirmacao { border: 1px solid var(--raio); border-radius: var(--raio-botao); padding: 8px 12px; margin: 8px 0; background: var(--fundo-campo); }
+
+.filtros { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
+button.chip { font-size: 12px; min-height: 26px; padding: 0 10px; margin: 0; border-radius: 999px; }
+button.chip[aria-pressed="true"] { border-color: var(--destaque); color: var(--destaque); }
+tr.oculto { display: none; }
 
 pre { white-space: pre-wrap; word-break: break-word; font: 12px/1.5 var(--fonte-num); }
 ul.texto { padding-left: 18px; margin: 4px 0; }

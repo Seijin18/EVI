@@ -13,6 +13,6 @@
 {% if not eventos %}<p>nenhum evento</p>
 {% else %}
 <table><tr><th>quando</th><th>evento</th><th>RAM</th></tr>
-{% for e in eventos %}<tr><td>{{ e.quando }}</td><td>{{ e.evento }}</td><td>{{ e.ram }}</td></tr>{% endfor %}
+{% for e in eventos %}<tr><td class="fixo">{{ e.quando }}</td><td>{{ e.evento }}</td><td>{{ e.ram }}</td></tr>{% endfor %}
 </table>
 {% endif %}

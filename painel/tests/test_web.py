@@ -3,13 +3,11 @@
 import json
 import re
 import time
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from conftest import CHAVE, RAIZ
-from painel.config import Config
 from painel.controle import Controle
 from painel.monitor import Monitor
 from painel.web import Painel, criar_app

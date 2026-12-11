@@ -5,6 +5,27 @@
   var meta = document.querySelector('meta[name="painel-token"]');
   var token = meta ? meta.getAttribute("content") : "";
 
+  // Filtro escolhido em cada bloco (id da seção -> valor). Fica em memória e volta a valer
+  // depois de cada atualização do bloco; um valor que sumiu da tabela cai em "todos".
+  var filtros = {};
+
+  function aplicarFiltro(sec) {
+    var botoes = sec.querySelectorAll("button[data-filtrar]");
+    if (!botoes.length) return;
+    var valor = filtros[sec.id] || "";
+    var existe = false;
+    botoes.forEach(function (b) { if (b.getAttribute("data-filtrar") === valor) existe = true; });
+    if (!existe) valor = "";
+    botoes.forEach(function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-filtrar") === valor ? "true" : "false");
+    });
+    sec.querySelectorAll("tr[data-valor]").forEach(function (tr) {
+      var mostra = valor === "" ||
+        (valor === "@aberto" ? tr.hasAttribute("data-aberto") : tr.getAttribute("data-valor") === valor);
+      tr.classList.toggle("oculto", !mostra);
+    });
+  }
+
   // Devolve true se trocou o conteúdo do bloco; false em erro (HTTP não 2xx ou rede).
   function recarregar(sec, extra) {
     if (!extra && sec.querySelector(".confirmacao")) return Promise.resolve(false); // não apaga uma confirmação aberta
@@ -15,6 +36,7 @@
       .then(function (html) {
         if (html !== null && (extra || !sec.querySelector(".confirmacao"))) {
           sec.innerHTML = html;
+          aplicarFiltro(sec);
           return true;
         }
         return false;
@@ -40,6 +62,14 @@
   document.querySelectorAll("section[data-url]").forEach(function (sec) {
     var s = parseInt(sec.getAttribute("data-intervalo") || "30", 10);
     setInterval(function () { recarregar(sec); }, s * 1000);
+  });
+
+  document.addEventListener("click", function (ev) {
+    var b = ev.target.closest("button[data-filtrar]");
+    var sec = b ? b.closest("section") : null;
+    if (!sec) return;
+    filtros[sec.id] = b.getAttribute("data-filtrar");
+    aplicarFiltro(sec);
   });
 
   // Tema: a escolha fica salva no painel (a janela roda em modo privado, sem localStorage).

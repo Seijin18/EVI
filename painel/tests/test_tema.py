@@ -9,7 +9,8 @@ from painel.bandeja import desenhar
 def test_tema_padrao_auto_e_marca_na_pagina(pilha):
     html = pilha.cliente.get("/").text
     assert '<html lang="pt-BR" data-tema="auto">' in html
-    assert 'class="marca neutra"' in html and 'class="queixo"' in html
+    assert 'class="marca neutra"' in html and 'class="contorno"' in html
+    assert 'class="queixo"' not in html  # só a cabeça, sem a gola
     assert 'data-tema="lua"' in html and 'data-tema="toca"' in html
     assert 'style="' not in html  # a CSP só aceita o CSS do próprio painel
 
@@ -54,7 +55,9 @@ def test_bloco_evi_tem_a_marca_na_cor_do_estado(pilha):
 def test_caminhos_da_marca():
     contorno = marca.pontos(marca.CONTORNO)
     assert len(contorno) > 50
-    assert all(0 <= x <= 64 and 0 <= y <= 64 for x, y in contorno + marca.pontos(marca.QUEIXO))
+    assert all(2 <= x <= 62 and 2 <= y <= 62 for x, y in contorno)
+    ys = [y for _, y in contorno]
+    assert abs((min(ys) + max(ys)) / 2 - 32) < 1  # cabeça centrada no quadro
 
 
 @pytest.mark.parametrize("tipo", ["verde", "amarelo", "vermelho", "jogo", "andamento", "outro"])

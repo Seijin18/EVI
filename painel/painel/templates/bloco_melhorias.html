@@ -1,7 +1,9 @@
+{% from "_filtro.html" import filtros, linha %}
 <h2>{{ titulo }}</h2>
 {% if not propostas %}<p>nenhuma proposta</p>
 {% else %}
+{{ filtros(propostas, "status", "status") }}
 <table><tr><th>#</th><th>título</th><th>status</th></tr>
-{% for p in propostas %}<tr><td>P{{ p.num }}</td><td>{{ p.titulo }}</td><td>{{ p.status }}</td></tr>{% endfor %}
+{% for p in propostas %}<tr{{ linha(p.status) }}><td class="fixo">P{{ p.num }}</td><td>{{ p.titulo }}</td><td class="fixo">{{ p.status }}</td></tr>{% endfor %}
 </table>
 {% endif %}

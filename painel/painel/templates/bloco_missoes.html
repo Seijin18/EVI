@@ -1,7 +1,9 @@
+{% from "_filtro.html" import filtros, linha %}
 <h2>{{ titulo }}</h2>
 {% if not missoes %}<p>nenhuma missão</p>
 {% else %}
+{{ filtros(missoes, "status", "status") }}
 <table><tr><th>missão</th><th>fase</th><th>status</th><th>spec</th><th>precisa de você</th></tr>
-{% for m in missoes %}<tr><td><a href="/missao/{{ m.id | urlencode }}">{{ m.id }}</a></td><td>{{ m.fase }}</td><td>{{ m.status }}</td><td>{{ m.spec }}</td><td class="{{ 'falha' if m.precisa_voce else '' }}">{{ m.precisa or '—' }}</td></tr>{% endfor %}
+{% for m in missoes %}<tr{{ linha(m.status) }}><td><a href="/missao/{{ m.id | urlencode }}">{{ m.id }}</a></td><td>{{ m.fase }}</td><td class="fixo">{{ m.status }}</td><td>{{ m.spec | data_curta }}</td><td class="{{ 'falha' if m.precisa_voce else '' }}">{{ m.precisa or '—' }}</td></tr>{% endfor %}
 </table>
 {% endif %}

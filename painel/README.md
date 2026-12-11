@@ -51,8 +51,11 @@ criar ícone.
 
 ## Ícone
 
-- **Forma:** o contorno de um busto (orelhas, topete, queixo e gola), em `painel\marca.py`.
+- **Forma:** o contorno de uma cabeça (orelhas, topete e queixo), em `painel\marca.py`.
   Traçado a partir de uma imagem de referência, para uso pessoal.
+- **Janela e barra de tarefas:** o mesmo contorno em dourado num disco grafite (`logs\evi.ico`,
+  gerado a cada início), com um AppUserModelID próprio para não aparecer como o Python. No topo da
+  página o contorno também fica na cor de destaque do tema.
 - **Cor:** a de um elemento. Folha (verde) com `/health` ok, raio (amarelo) com
   `degraded`, fogo (laranja) com `down` ou sem resposta, psíquico (lilás) no modo jogo
   (`modo-jogo.json` existe) e água (azul) com uma ação em andamento.
@@ -82,12 +85,21 @@ Sete blocos, atualizados sem recarregar a página:
 | Bloco | Conteúdo | Atualiza |
 |---|---|---|
 | EVI | `/health` e cada check; containers do projeto `evi` (nome e estado); requisições, turnos e latência média do `/metrics`; últimas 10 linhas do `api_tools.jsonl`; botão de iniciar/reiniciar | 15 s |
-| Hoje | agenda do dia, tarefas abertas, lembretes pendentes, quem espera resposta no WhatsApp (nome salvo ou "sem nome salvo", há quanto tempo, ref); botão "atualizar" | 5 min |
+| Hoje | quem espera resposta no WhatsApp (nome salvo, ou `~Nome` do perfil e o número mascarado; há quanto tempo, ref), agenda do dia, tarefas abertas, lembretes pendentes; botão "atualizar" | 5 min |
 | Dia do orquestrador | tarefas de `dias/<hoje>.md` (#, título, status, precisa de você) ou "sem registro hoje" | 30 s |
 | Missões | uma linha por pasta (fase, status, spec, precisa de você), com link para uma página só de leitura com `spec.md`, `plano.md`, `perguntas.md` e o fim do `progresso.jsonl` | 30 s |
 | Notificações | últimas 20 do `notify.jsonl` (hora, origem, caracteres, entregue, status) | 15 s |
 | PC | modo jogo com os três botões; última verificação do monitor; últimos 10 eventos do `eventos.csv` ou "nenhum evento" | 15 s |
 | Melhorias | número, título e status de cada proposta | 30 s |
+
+Dia do orquestrador, Missões e Melhorias têm botões de filtro por status ("todos", "em aberto" e
+um por status, com a contagem); Notificações filtra por origem. Os botões aparecem com 2 valores
+diferentes ou mais; com mais de 8, ficam os 6 com mais linhas. A escolha vale até fechar o painel e
+continua depois de cada atualização do bloco.
+
+No bloco Hoje, quem espera resposta no WhatsApp vem primeiro (até 10 linhas e a contagem no título);
+agenda, tarefas e lembretes mostram até 8 itens cada, com "+N a mais". Nomes salvos e de perfil
+ficam isolados (`<bdi>`), para um nome da direita para a esquerda não inverter o número ao lado.
 
 Com a EVI parada (ou `EVI_API_URL` numa porta fechada), a página responde em até 5 s; EVI e Hoje
 mostram "EVI não respondeu" (ou "EVI pausada (modo jogo desde HH:MM)") e o botão "Iniciar a EVI".

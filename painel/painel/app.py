@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 from .config import Config
 
@@ -66,6 +67,31 @@ def _laco(fn, intervalo: float, parar: threading.Event) -> None:
         parar.wait(intervalo)
 
 
+APP_ID = "EVI.PainelLocal"
+
+
+def _id_proprio_na_barra() -> None:
+    """Sem um AppUserModelID próprio, o Windows agrupa a janela com o pythonw e mostra o ícone dele."""
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+    except Exception:  # noqa: BLE001
+        log.exception("não deu para definir o AppUserModelID")
+
+
+def _icone_janela(pasta: Path) -> Path | None:
+    """Gera o .ico da janela (o contorno dourado da marca) a cada início, na pasta de logs."""
+    from .marca import salvar_ico
+
+    caminho = pasta / "evi.ico"
+    try:
+        pasta.mkdir(parents=True, exist_ok=True)
+        salvar_ico(caminho)
+        return caminho
+    except Exception:  # noqa: BLE001
+        log.exception("não deu para gerar o ícone da janela")
+        return None
+
+
 def main() -> int:
     # pythonw não tem console: stdout/stderr None quebram bibliotecas que escrevem neles.
     if sys.stdout is None:
@@ -84,6 +110,7 @@ def main() -> int:
 
     import uvicorn
 
+    _id_proprio_na_barra()
     from .bandeja import Bandeja
     from .controle import Controle
     from .janela import Janela
@@ -105,7 +132,7 @@ def main() -> int:
     log.info("painel no ar em %s (pid %s)", cfg.origem, os.getpid())
 
     parar = threading.Event()
-    janela = Janela(cfg.origem + "/")
+    janela = Janela(cfg.origem + "/", icone=_icone_janela(cfg.logs_dir))
     estado = {"saindo": False}
 
     def sair() -> None:

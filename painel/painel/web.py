@@ -49,9 +49,17 @@ def marcar_externo(linha: str) -> Markup:
     return Markup("").join(linhas_externo(linha)) if linha else Markup("")
 
 
-def linhas_externo(texto: str | None, maximo: int = 60) -> list[Markup]:
-    """Marca os trechos «externo» no texto INTEIRO e só depois quebra em linhas: o conteúdo de
-    terceiros com quebra de linha (marcadores em linhas separadas) continua marcado em cada linha."""
+_MARCADOR_RE = re.compile(r"^\s*•\s+")
+_CABECALHO_RE = re.compile(r"^[^•«]+\(\d+\):?\s*$")  # "Próximos eventos (14):", "Tarefas abertas (3)"
+
+
+def _itens_externo(texto: str | None) -> list[Markup]:
+    """Marca os trechos «externo» no texto INTEIRO e só depois quebra em itens.
+
+    Uma quebra de linha no texto da EVI começa um item novo; uma quebra DENTRO de um trecho de
+    terceiros continua o mesmo item (com <br>), para um título de evento com duas linhas não
+    parecer dois eventos. Cada linha de terceiros continua marcada. O "• " do começo do item sai,
+    porque a lista já desenha o marcador."""
     if not texto:
         return []
     pedacos: list[tuple[str, str | None]] = []  # (texto, fonte) — fonte None = texto da EVI
@@ -61,20 +69,72 @@ def linhas_externo(texto: str | None, maximo: int = 60) -> list[Markup]:
         pedacos.append((m.group(2), m.group(1)))
         pos = m.end()
     pedacos.append((texto[pos:], None))
-    linhas: list[list[Any]] = [[]]
+    itens: list[list[Any]] = [[]]
+    ultimo_externo = False  # o último pedaço do item é de terceiros?
+    quebra = False          # houve quebra de linha dentro do trecho de terceiros
     for trecho, fonte in pedacos:
         for i, parte in enumerate(trecho.split("\n")):
             if i:
-                linhas.append([])
+                if fonte is None:
+                    itens.append([])
+                    ultimo_externo = quebra = False
+                else:
+                    quebra = True
             if not parte:
                 continue
             if fonte is None:
-                linhas[-1].append(escape(parte))
+                if not itens[-1]:  # começo do item
+                    parte = _MARCADOR_RE.sub("", parte)
+                    if not parte:
+                        continue
+                itens[-1].append(escape(parte))
+                ultimo_externo = quebra = False
             else:
-                linhas[-1].append(Markup('<span class="externo" title="conteúdo de terceiros ({})">{}</span>')
-                                  .format(fonte, parte))
-    out = [Markup("").join(ln) for ln in linhas]
-    return [ln for ln in out if str(ln).strip()][:maximo]
+                if quebra and itens[-1]:
+                    itens[-1].append(Markup("<br>") if ultimo_externo else Markup(" "))
+                itens[-1].append(Markup('<span class="externo" title="conteúdo de terceiros ({})">{}</span>')
+                                 .format(fonte, parte))
+                ultimo_externo, quebra = True, False
+    out = [Markup("").join(item) for item in itens]
+    return [ml for ml in out if str(ml).strip()]
+
+
+def linhas_externo(texto: str | None, maximo: int = 60) -> list[Markup]:
+    """Itens do texto com os trechos de terceiros marcados (ver _itens_externo)."""
+    return _itens_externo(texto)[:maximo]
+
+
+def lista_externo(texto: str | None, maximo: int = 8) -> dict:
+    """Para as listas do bloco Hoje: cabeçalho da EVI à parte, até `maximo` itens e quantos sobram."""
+    itens = _itens_externo(texto)
+    cabecalho = None
+    if itens and _CABECALHO_RE.match(str(itens[0])):
+        cabecalho = Markup(str(itens.pop(0)).rstrip().rstrip(":"))
+    return {"cabecalho": cabecalho, "itens": itens[:maximo], "resto": max(0, len(itens) - maximo)}
+
+
+def maiores(grupos: list, n: int) -> list:
+    """Os n grupos (do groupby do Jinja) com mais itens, na ordem original."""
+    escolhidos = {id(g) for g in sorted(grupos, key=lambda g: -len(g.list))[:n]}
+    return [g for g in grupos if id(g) in escolhidos]
+
+
+_DATA_ISO_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+
+
+def data_curta(texto: str | None) -> Markup:
+    """Escapa e troca AAAA-MM-DD por DD/MM numa caixa que não quebra ("aprovada em 2026-12-11")."""
+    return Markup(_DATA_ISO_RE.sub(r'<span class="fixo">\3/\2</span>', str(escape(texto or ""))))
+
+
+def milhar(n: int | None) -> str:
+    return "—" if n is None else f"{n:,}".replace(",", ".")
+
+
+def duracao_ms(ms: int | None) -> str:
+    if ms is None:
+        return "—"
+    return f"{ms} ms" if ms < 1000 else f"{ms / 1000:.1f} s".replace(".", ",")
 
 
 def _horas(h: int) -> str:
@@ -97,6 +157,11 @@ class Painel:
         self.env.filters["externo"] = marcar_externo
         self.env.filters["linhas_externo"] = linhas_externo
         self.env.filters["horas"] = _horas
+        self.env.filters["lista_externo"] = lista_externo
+        self.env.filters["maiores"] = maiores
+        self.env.filters["milhar"] = milhar
+        self.env.filters["data_curta"] = data_curta
+        self.env.filters["duracao_ms"] = duracao_ms
         self.env.globals["marca"] = marca.svg
 
     # ------------------------------------------------------------ tema (escolha salva no painel)
