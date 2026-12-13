@@ -30,7 +30,8 @@ class DroppedMessage(TypedDict):
     raw_preview: str
     reason: str
 
-_MAX_SEEN_IDS = 5000
+# ~200 ids/day measured in 2026-12; 20k covers the 7-day window with a wide margin.
+_MAX_SEEN_IDS = 20000
 
 # 7 days: matches the reply-debt window (spec messaging-whatsapp) and
 # EVI_LOG_MAX_AGE_DAYS; covered 99.8% of the delayed deliveries measured in
