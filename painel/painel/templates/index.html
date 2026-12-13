@@ -17,11 +17,15 @@
 {% endfor %}
 </div>
 </header>
-<main>
-{% for b in blocos %}
-<section id="bloco-{{ b.nome }}" class="bloco" data-url="{{ b.url }}" data-intervalo="{{ b.intervalo }}">
+<main class="colunas">
+{% for col in colunas %}
+<div class="coluna">
+{% for b in col %}
+<section id="bloco-{{ b.nome }}" class="bloco" data-url="{{ b.url }}" data-intervalo="{{ b.intervalo }}" data-ordem="{{ b.ordem }}">
 {{ b.html }}
 </section>
+{% endfor %}
+</div>
 {% endfor %}
 </main>
 </body>

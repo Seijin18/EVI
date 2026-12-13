@@ -87,8 +87,18 @@ header.topo h1 { margin: 0; font: 700 22px/1.2 var(--fonte-titulo); letter-spaci
 .marca.estado-andamento { color: var(--agua); }
 
 /* ---------- blocos ---------- */
-main { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); gap: 14px; padding: 14px 16px 24px; align-items: start; }
-main.doc { grid-template-columns: 1fr; }
+main { display: grid; grid-template-columns: 1fr; gap: 14px; padding: 14px 16px 24px; align-items: start; }
+/* Página principal: duas colunas que empilham cada uma no seu ritmo (sem buraco ao lado do bloco
+   mais baixo). Abaixo de 900px, uma coluna só, na ordem original dos blocos. */
+main.colunas { display: flex; align-items: flex-start; }
+.coluna { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+@media (max-width: 900px) {
+  main.colunas { flex-direction: column; align-items: stretch; }
+  .coluna { display: contents; }
+  .bloco[data-ordem="1"] { order: 1; } .bloco[data-ordem="2"] { order: 2; } .bloco[data-ordem="3"] { order: 3; }
+  .bloco[data-ordem="4"] { order: 4; } .bloco[data-ordem="5"] { order: 5; } .bloco[data-ordem="6"] { order: 6; }
+  .bloco[data-ordem="7"] { order: 7; }
+}
 .bloco {
   background: var(--superficie); border: 1px solid var(--borda); border-radius: var(--raio-bloco);
   padding: 14px 18px 16px; overflow: auto; max-height: 640px;

@@ -77,3 +77,16 @@ def test_data_da_spec_nao_quebra():
 def test_numeros_formatados():
     assert milhar(1284093) == "1.284.093" and milhar(None) == "—"
     assert duracao_ms(840) == "840 ms" and duracao_ms(12873) == "12,9 s"
+
+
+def test_pagina_em_duas_colunas_sem_repetir_bloco(pilha):
+    """Duas colunas independentes (sem buraco ao lado do bloco mais baixo), cada bloco uma vez."""
+    import re
+
+    from painel.web import BLOCOS, COLUNAS
+
+    html = pilha.cliente.get("/").text
+    assert html.count('<div class="coluna">') == 2
+    assert sorted(n for col in COLUNAS for n in col) == sorted(BLOCOS)
+    ordem = dict(re.findall(r'id="bloco-(\w+)"[^>]*data-ordem="(\d)"', html))
+    assert ordem == {n: str(i + 1) for i, n in enumerate(BLOCOS)}

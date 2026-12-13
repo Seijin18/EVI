@@ -33,6 +33,9 @@ AQUI = Path(__file__).resolve().parent
 BLOCOS = ("evi", "hoje", "dia", "missoes", "notificacoes", "pc", "melhorias")
 TITULOS = {"evi": "EVI", "hoje": "Hoje", "dia": "Dia do orquestrador", "missoes": "Missões",
            "notificacoes": "Notificações", "pc": "PC", "melhorias": "Melhorias"}
+# Duas colunas que empilham sozinhas: numa grade, cada linha teria a altura do bloco mais alto e
+# sobraria espaço vazio ao lado do mais baixo. Em tela estreita volta a uma coluna na ordem de BLOCOS.
+COLUNAS = (("evi", "dia", "notificacoes", "melhorias"), ("hoje", "missoes", "pc"))
 INTERVALOS = {"evi": 15, "hoje": 300, "dia": 30, "missoes": 30, "notificacoes": 15, "pc": 15,
               "melhorias": 30}
 NONCE_VIDA = 120.0
@@ -227,9 +230,10 @@ class Painel:
         return self.env.get_template(f"bloco_{nome}.html").render(**self.ctx(nome))
 
     def pagina(self) -> str:
-        blocos = [{"nome": n, "url": f"/bloco/{n}", "intervalo": INTERVALOS[n],
-                   "html": Markup(self.bloco(n))} for n in BLOCOS]
-        return self.env.get_template("index.html").render(blocos=blocos, token=self.token, tema=self.tema())
+        blocos = {n: {"nome": n, "url": f"/bloco/{n}", "intervalo": INTERVALOS[n], "ordem": i + 1,
+                      "html": Markup(self.bloco(n))} for i, n in enumerate(BLOCOS)}
+        colunas = [[blocos[n] for n in col] for col in COLUNAS]
+        return self.env.get_template("index.html").render(colunas=colunas, token=self.token, tema=self.tema())
 
     def pagina_missao(self, mid: str) -> str | None:
         dados = leitores.missao_docs(self.cfg, mid)
