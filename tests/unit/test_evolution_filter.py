@@ -211,3 +211,98 @@ def test_skip_groups_false_frees_groups_for_filter_and_discovery(tmp_path, monke
     assert ed.groups_enabled() is True
     assert len(filter_for_processing([_group_msg()], log_dir=tmp_path)[0]) == 1
     cp.reset_cache()
+
+
+# --- late deliveries: never seen + younger than N days (SCN-WA-LATE-01) -------
+
+
+def _direct(msg_id: str, hours_ago: float) -> IncomingMessage:
+    from datetime import timedelta
+
+    ts = (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).isoformat()
+    return IncomingMessage(
+        id=msg_id, sender="5511999999999@s.whatsapp.net", text="x", ts=ts, is_group=False
+    )
+
+
+def _late_env(**extra: str):
+    base = {"EVI_WHATSAPP_DEDUPE_IDS": "true", "EVI_WHATSAPP_REQUIRE_TS": "true"}
+    base.update(extra)
+    return patch.dict(os.environ, base, clear=True)
+
+
+def test_late_delivery_is_kept_once(tmp_path):
+    """SCN-WA-LATE-01: 20 h late is not "old"; the same id again is "seen"."""
+    with _late_env():
+        kept, stats, _ = filter_for_processing([_direct("late-1", 20)], log_dir=tmp_path)
+        assert [m.id for m in kept] == ["late-1"]
+        assert stats["skipped_old"] == 0
+        assert stats["kept_late"] == 1, "past the reply window: state only, no answer"
+
+        kept2, stats2, dropped2 = filter_for_processing([_direct("late-1", 20)], log_dir=tmp_path)
+    assert kept2 == []
+    assert stats2["skipped_seen"] == 1 and dropped2[0]["reason"] == "seen"
+
+
+def test_old_hours_variable_no_longer_cuts(tmp_path):
+    """The legacy 2 h cutoff in .env must not drop late messages any more."""
+    with _late_env(EVI_WHATSAPP_MAX_AGE_HOURS="2"):
+        kept, _, _ = filter_for_processing([_direct("late-2", 30)], log_dir=tmp_path)
+    assert len(kept) == 1
+
+
+def test_older_than_window_is_dropped(tmp_path):
+    with _late_env():
+        kept, stats, dropped = filter_for_processing([_direct("ancient", 8 * 24)], log_dir=tmp_path)
+    assert kept == [] and stats["skipped_old"] == 1 and dropped[0]["reason"] == "old"
+
+
+def test_window_is_configurable_and_invalid_falls_back(tmp_path):
+    from services import evolution_filter as ef
+
+    with _late_env(EVI_WHATSAPP_MAX_AGE_DAYS="1"):
+        kept, stats, _ = filter_for_processing([_direct("d2", 30)], log_dir=tmp_path)
+        assert kept == [] and stats["skipped_old"] == 1
+    for bad in ("0", "-3", "abc", ""):
+        with patch.dict(os.environ, {"EVI_WHATSAPP_MAX_AGE_DAYS": bad}, clear=True):
+            assert ef.max_age_days() == 7.0
+
+
+def test_fresh_message_is_not_late(tmp_path):
+    with _late_env():
+        _, stats, _ = filter_for_processing([_direct("fresh", 0.1)], log_dir=tmp_path)
+    assert stats["kept"] == 1 and stats["kept_late"] == 0
+
+
+def test_is_too_late_to_reply(monkeypatch):
+    from datetime import timedelta
+
+    from services import evolution_filter as ef
+
+    now = datetime(2026, 12, 13, 12, tzinfo=timezone.utc)
+    monkeypatch.delenv("EVI_WHATSAPP_REPLY_MAX_AGE_HOURS", raising=False)
+    assert ef.is_too_late_to_reply((now - timedelta(hours=4)).isoformat(), now=now)
+    assert not ef.is_too_late_to_reply((now - timedelta(hours=2)).isoformat(), now=now)
+    assert not ef.is_too_late_to_reply("", now=now), "unknown age keeps answering"
+    epoch = str(int((now - timedelta(hours=20)).timestamp()))
+    assert ef.is_too_late_to_reply(epoch, now=now), "epoch seconds are parsed too"
+    monkeypatch.setenv("EVI_WHATSAPP_REPLY_MAX_AGE_HOURS", "24")
+    assert not ef.is_too_late_to_reply(epoch, now=now)
+
+
+def test_concurrent_deliveries_keep_an_id_once(tmp_path):
+    """Two threads with the same id: exactly one keeps it (idempotency)."""
+    import threading
+
+    results: list[int] = []
+    with _late_env():
+        def run():
+            kept, _, _ = filter_for_processing([_direct("race-1", 1)], log_dir=tmp_path)
+            results.append(len(kept))
+
+        threads = [threading.Thread(target=run) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    assert sorted(results) == [0] * 7 + [1]

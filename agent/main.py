@@ -673,7 +673,11 @@ def evolution_webhook(
     from services.metrics import observe_webhook
 
     _wh_start = time.perf_counter()
-    from services.evolution_filter import claim_message_id, filter_for_processing
+    from services.evolution_filter import (
+        claim_message_id,
+        filter_for_processing,
+        is_too_late_to_reply,
+    )
     from services.evolution_parser import parse_evolution_webhook
     from services.whatsapp_processor import WhatsAppProcessor
 
@@ -747,6 +751,21 @@ def evolution_webhook(
                         "source_id": msg.id,
                         "sender": msg.sender,
                         "raw_preview": msg.text[:80],
+                    },
+                )
+                continue
+            if is_too_late_to_reply(msg.ts):
+                # Evolution can deliver hours late: an old command is claimed (never
+                # handled on redelivery) but not run nor answered out of context.
+                append_jsonl(
+                    log_path,
+                    {
+                        "ts": ts,
+                        "step": "skip",
+                        "event": event,
+                        "hint": "stale_control",
+                        "source_id": msg.id,
+                        "message_ts": msg.ts or "",
                     },
                 )
                 continue

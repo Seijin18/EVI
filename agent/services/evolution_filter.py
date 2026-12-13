@@ -1,9 +1,18 @@
-"""Limit Evolution webhook volume to recent, relevant messages only."""
+"""Limit Evolution webhook volume to new, relevant messages only.
+
+Freshness is "never seen + younger than N days", not a short age cutoff: since
+2026-12-03 Evolution delivers webhooks 15-45 h late, in order and in batches, and a
+2 h cutoff dropped ~98% of them. A message id is processed at most once (the seen-id
+store); `EVI_WHATSAPP_MAX_AGE_DAYS` (default 7) only bounds replays of history.
+Answering is a separate decision: `is_too_late_to_reply` keeps a late control
+command from getting an out-of-context reply (see `docs/evolution.md`).
+"""
 
 from __future__ import annotations
 
 import json
 import os
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Iterable, List, Tuple, TypedDict
@@ -22,6 +31,17 @@ class DroppedMessage(TypedDict):
     reason: str
 
 _MAX_SEEN_IDS = 5000
+
+# 7 days: matches the reply-debt window (spec messaging-whatsapp) and
+# EVI_LOG_MAX_AGE_DAYS; covered 99.8% of the delayed deliveries measured in
+# 2026-12 (p99 43 h). Older ones are history replays, not news.
+_DEFAULT_MAX_AGE_DAYS = 7.0
+# A control command older than this is not answered (it is still claimed).
+_DEFAULT_REPLY_MAX_AGE_HOURS = 3.0
+
+# The webhook is a sync FastAPI route (thread pool): two concurrent deliveries of
+# the same id must not both pass the load/check/save of the seen-id file.
+_seen_lock = threading.Lock()
 
 
 class SeenIds:
@@ -63,6 +83,39 @@ def _parse_ts(ts: str) -> datetime | None:
         return datetime.fromisoformat(ts.replace("Z", "+00:00"))
     except (ValueError, OSError):
         return None
+
+
+def _positive_float_env(name: str, default: float) -> float:
+    try:
+        value = float(os.getenv(name, "").strip() or default)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def max_age_days() -> float:
+    """Window for never-seen messages (`EVI_WHATSAPP_MAX_AGE_DAYS`, default 7)."""
+    return _positive_float_env("EVI_WHATSAPP_MAX_AGE_DAYS", _DEFAULT_MAX_AGE_DAYS)
+
+
+def reply_max_age_hours() -> float:
+    """Oldest message EVI still answers (`EVI_WHATSAPP_REPLY_MAX_AGE_HOURS`, default 3)."""
+    return _positive_float_env(
+        "EVI_WHATSAPP_REPLY_MAX_AGE_HOURS", _DEFAULT_REPLY_MAX_AGE_HOURS
+    )
+
+
+def is_too_late_to_reply(ts: str, *, now: datetime | None = None) -> bool:
+    """True when the message is older than the reply window.
+
+    A message without a parseable timestamp is not "late" (unknown age keeps the
+    previous behaviour of answering).
+    """
+    parsed = _parse_ts(ts)
+    if parsed is None:
+        return False
+    now = now or datetime.now(timezone.utc)
+    return now - parsed > timedelta(hours=reply_max_age_hours())
 
 
 def _process_after_cutoff() -> datetime | None:
@@ -110,11 +163,12 @@ def claim_message_id(msg_id: str, *, log_dir: Path | None = None) -> bool:
     if not dedupe or not msg_id:
         return True
     path = seen_ids_path(log_dir)
-    seen = _load_seen_ids(path)
-    if msg_id in seen:
-        return False
-    seen.add(msg_id)
-    _save_seen_ids(path, seen)
+    with _seen_lock:
+        seen = _load_seen_ids(path)
+        if msg_id in seen:
+            return False
+        seen.add(msg_id)
+        _save_seen_ids(path, seen)
     return True
 
 
@@ -123,9 +177,22 @@ def filter_for_processing(
     *,
     log_dir: Path | None = None,
 ) -> Tuple[List[IncomingMessage], Dict[str, int], List[DroppedMessage]]:
-    """Keep only recent, new, incoming direct-chat messages."""
+    """Keep never-seen incoming messages younger than `max_age_days()`.
+
+    Idempotent by message id: a kept id is stored and dropped as `seen` on any
+    redelivery. `stats["kept_late"]` counts kept messages already past the reply
+    window (they update state and pending items; nothing answers them).
+    """
+    with _seen_lock:
+        return _filter_locked(messages, log_dir=log_dir)
+
+
+def _filter_locked(
+    messages: List[IncomingMessage],
+    *,
+    log_dir: Path | None,
+) -> Tuple[List[IncomingMessage], Dict[str, int], List[DroppedMessage]]:
     max_per = int(os.getenv("EVI_WHATSAPP_MAX_PER_WEBHOOK", "10"))
-    max_age_h = float(os.getenv("EVI_WHATSAPP_MAX_AGE_HOURS", "24"))
     incoming_only = os.getenv("EVI_WHATSAPP_INCOMING_ONLY", "true").lower() in (
         "1",
         "true",
@@ -151,12 +218,14 @@ def filter_for_processing(
         "skipped_no_ts": 0,
         "skipped_watermark": 0,
         "kept": 0,
+        "kept_late": 0,
     }
     dropped: List[DroppedMessage] = []
     if not messages:
         return [], stats, dropped
 
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=max_age_h)
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=max_age_days())
     watermark = _process_after_cutoff()
     seen_path = seen_ids_path(log_dir)
     seen = _load_seen_ids(seen_path) if dedupe else SeenIds()
@@ -215,6 +284,7 @@ def filter_for_processing(
     )
     kept = candidates[:max_per]
     stats["kept"] = len(kept)
+    stats["kept_late"] = sum(1 for m in kept if is_too_late_to_reply(m.ts, now=now))
     for msg in candidates[max_per:]:
         _drop(msg, "max_per_webhook")
 

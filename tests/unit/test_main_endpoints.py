@@ -169,6 +169,25 @@ def test_webhook_deduplicates_a_replayed_control_message(client, monkeypatch):
     assert proc.call_count == 1, "the same Evolution id must not be handled twice"
 
 
+def test_late_control_command_is_claimed_not_answered(client, monkeypatch, tmp_path):
+    """SCN-WA-LATE-02: a command delivered 20 h late gets no out-of-context reply."""
+    import time
+
+    monkeypatch.setenv("EVI_WHATSAPP_CONTROL_JIDS", "5511777@s.whatsapp.net")
+    monkeypatch.setenv("EVI_WHATSAPP_DEDUPE_IDS", "true")
+    payload = _upsert("5511777@s.whatsapp.net", "ping", msg_id="late-ctl")
+    payload["data"]["messageTimestamp"] = int(time.time()) - 20 * 3600
+    with patch("services.whatsapp_control.process_whatsapp_control_message") as proc:
+        r = _post_webhook(client, payload)
+    proc.assert_not_called()
+    assert r.json()["control"] == []
+    lines = [json.loads(x) for x in (tmp_path / "evolution_webhook.jsonl").read_text().splitlines()]
+    stale = [x for x in lines if x.get("hint") == "stale_control"]
+    assert len(stale) == 1 and "raw_preview" not in stale[0] and "sender" not in stale[0]
+    seen = json.loads((tmp_path / "evolution_seen_ids.json").read_text())
+    assert "late-ctl" in seen, "claimed: a redelivery is not handled either"
+
+
 def test_webhook_drops_group_messages_by_default(client):
     r = _post_webhook(client, _upsert("1203630@g.us", "papo de grupo"))
     assert r.json()["ingested"] == 0

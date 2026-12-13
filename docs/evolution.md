@@ -68,12 +68,24 @@ Na primeira conexão a Evolution pode enviar **muitas** mensagens antigas. Duas 
 | Variável | Padrão | Efeito |
 |----------|--------|--------|
 | `EVI_WHATSAPP_MAX_PER_WEBHOOK` | 10 | No máximo N mensagens **mais recentes** por payload |
-| `EVI_WHATSAPP_MAX_AGE_HOURS` | 24 | Ignora mensagens mais antigas que X horas |
+| `EVI_WHATSAPP_MAX_AGE_DAYS` | 7 | Processa mensagem **nunca vista** (por id) com menos de N dias; mais velha é descartada (`reason: old`). Substitui `EVI_WHATSAPP_MAX_AGE_HOURS`, que não é mais lida |
+| `EVI_WHATSAPP_REPLY_MAX_AGE_HOURS` | 3 | Comando do chat de controle mais velho que isso é marcado como visto e **não** é executado nem respondido (`hint: stale_control`) |
 | `EVI_WHATSAPP_INCOMING_ONLY` | true | Ignora mensagens enviadas por você (`fromMe`) |
 | `EVI_WHATSAPP_SKIP_GROUPS` | true | Legado: a política por contato/grupo decide (false = todos os grupos liberados) |
 | `EVI_WHATSAPP_DEDUPE_IDS` | true | Não reprocessa o mesmo `message id` |
 
-O log inclui `"step": "filter"` com contadores (`received`, `kept`, `skipped_old`, etc.).
+O log inclui `"step": "filter"` com contadores (`received`, `kept`, `kept_late`, `skipped_old`, etc.).
+
+**Entrega atrasada (decisão de 2026-12-13).** Desde 2026-12-03 a Evolution entrega os
+webhooks de 15 a 45 h depois do `messageTimestamp` (mediana 22,6 h, p99 43,5 h), em
+ordem e em lotes; com o corte antigo de 2 h, 98% das mensagens eram descartadas. O
+critério passou a ser "nunca visto + até 7 dias": 7 dias cobriu 99,8% das entregas
+medidas e é a mesma janela das pendências de resposta e da retenção de logs. A
+idempotência é por id (`evolution_seen_ids.json`, com lock no processo). Mensagem de
+terceiro atrasada atualiza o estado da conversa e as pendências e segue para extração
+(a EVI não responde terceiros). Comando do chat de controle com mais de
+`EVI_WHATSAPP_REPLY_MAX_AGE_HOURS` não é executado nem respondido: uma resposta um dia
+depois, fora de contexto, faz mais mal que bem; o usuário repete o pedido se ainda quiser.
 
 IDs já vistos ficam em `logs/evolution_seen_ids.json`. Para reprocessar tudo: apague esse arquivo e reinicie só se necessário.
 

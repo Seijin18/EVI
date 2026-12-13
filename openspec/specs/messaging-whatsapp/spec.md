@@ -95,11 +95,22 @@ When `EVI_WHATSAPP_LLM_EXTRACT` is true and heuristic extraction returns no comm
 - **THEN** a commitment with `type`, `title`, and date/time fields is produced
 
 ### Requirement: Evolution filter hardening
-The Evolution filter SHALL drop messages without valid timestamps when `EVI_WHATSAPP_REQUIRE_TS=true`, honor `EVI_WHATSAPP_PROCESS_AFTER`, and mark all received message ids as seen.
+The Evolution filter SHALL drop messages without valid timestamps when `EVI_WHATSAPP_REQUIRE_TS=true`, honor `EVI_WHATSAPP_PROCESS_AFTER`, and mark all received message ids as seen. Freshness SHALL be "never seen + younger than `EVI_WHATSAPP_MAX_AGE_DAYS` (default 7)", not a short age cutoff: a message whose id was not yet processed and is younger than the window SHALL be processed once, and a seen id SHALL be dropped as `seen`. A control-chat command older than `EVI_WHATSAPP_REPLY_MAX_AGE_HOURS` (default 3) SHALL be claimed but neither run nor answered (trace `hint: stale_control`, no text).
 
 #### Scenario: SCN-UX-WA-ING-01
 - **WHEN** Evolution sends a burst after long downtime
 - **THEN** messages outside age/watermark are not extracted
+
+#### Scenario: SCN-WA-LATE-01
+- **GIVEN** Evolution delivers a never-seen message 20 hours after its `messageTimestamp`
+- **WHEN** the filter runs
+- **THEN** it is kept once, and a redelivery of the same id is dropped as `seen`
+- **AND** a never-seen message older than `EVI_WHATSAPP_MAX_AGE_DAYS` is dropped as `old`
+
+#### Scenario: SCN-WA-LATE-02
+- **GIVEN** a control-chat command delivered 20 hours late
+- **WHEN** the webhook receives it
+- **THEN** the agent is not invoked, nothing is sent, and the id is claimed
 
 ### Requirement: Conservative commitment extraction
 Heuristic and LLM extract SHALL reject generic titles and casual group chat without schedule signals.
