@@ -94,6 +94,8 @@ services:
 
   redis:
     image: redis:7-alpine
+    # AOF: as chaves do Baileys (Evolution) nao podem voltar a um snapshot antigo num restart.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
     mem_limit: 128m
     restart: unless-stopped
     healthcheck:
